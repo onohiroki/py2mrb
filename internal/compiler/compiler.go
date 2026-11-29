@@ -272,7 +272,7 @@ var exceptionNames = map[string]bool{
 	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
+	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
 }
 
 var builtins = map[string]bool{
@@ -293,7 +293,7 @@ var builtins = map[string]bool{
 	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
+	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
 }
 
 var rubyKeywords = map[string]bool{

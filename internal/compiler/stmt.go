@@ -66,6 +66,11 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		} else {
 			s.emit(bytecode.OpLOADNIL, uint32(dst))
 		}
+		if s.generator {
+			out := s.alloc(1)
+			c.emitModuleCall(s, "PyCall", "generator_return", []int{dst}, out)
+			return
+		}
 		s.emit(bytecode.OpRETURN, uint32(dst))
 	case *ast.FunctionDef:
 		c.compileFunctionDef(s, st, false)
@@ -153,42 +158,39 @@ func (c *Compiler) compileWhile(s *scope, e *ast.While) {
 }
 
 func (c *Compiler) compileFor(s *scope, e *ast.For) {
-	seq := s.alloc(1)
-	c.compileExpr(s, e.Iter, seq)
-	c.emitPyCall(s, "seq", []int{seq}, seq)
-
-	idx := s.alloc(1)
-	s.emit(bytecode.OpLOADI_0, uint32(idx))
-	n := s.alloc(1)
-	cond := s.alloc(1)
-	item := s.alloc(1)
-	one := s.alloc(1)
-	s.emit(bytecode.OpLOADI_1, uint32(one))
+	iterable := s.alloc(1)
+	c.compileExpr(s, e.Iter, iterable)
+	iterator := s.alloc(1)
+	c.emitPyCall(s, "iter", []int{iterable}, iterator)
 
 	start := s.asm.newLabel()
-	continueLabel := s.asm.newLabel()
 	loopEnd := s.asm.newLabel()
 	after := s.asm.newLabel()
 	s.asm.bind(start)
-	c.emitPyCall(s, "len", []int{seq}, n)
-	c.emitPyCall(s, "lt", []int{idx, n}, cond)
+	pair := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "next_item", []int{iterator}, pair)
+	has := s.alloc(1)
+	zero := s.alloc(1)
+	s.emit(bytecode.OpLOADI_0, uint32(zero))
+	c.emitPyCall(s, "getitem", []int{pair, zero}, has)
+	cond := s.alloc(1)
+	c.emitPyCall(s, "truthy", []int{has}, cond)
 	s.asm.jmpIf(bytecode.OpJMPNOT, cond, loopEnd)
-
-	c.emitPyCall(s, "getitem", []int{seq, idx}, item)
+	item := s.alloc(1)
+	one := s.alloc(1)
+	s.emit(bytecode.OpLOADI_1, uint32(one))
+	c.emitPyCall(s, "getitem", []int{pair, one}, item)
 	c.assignTarget(s, e.Target, item, false)
 
 	breakTarget := after
 	if len(e.OrElse) == 0 {
 		breakTarget = loopEnd
 	}
-	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: continueLabel})
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start})
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
 	s.loops = s.loops[:len(s.loops)-1]
-
-	s.asm.bind(continueLabel)
-	c.emitPyCall(s, "add", []int{idx, one}, idx)
 	s.asm.jmp(start)
 	s.asm.bind(loopEnd)
 	if len(e.OrElse) > 0 {

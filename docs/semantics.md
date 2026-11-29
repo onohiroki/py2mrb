@@ -24,7 +24,7 @@ Items marked *deferred* are rejected at compile time in v0.1.
 Implementation status: the core semantics below for expressions, control flow,
 functions, closures, classes, exceptions, `with`, comprehensions, generators,
 basic `match`, and the builtin subset are implemented and run on both VMs.
-Generator `throw`/`finally` semantics, advanced `match` patterns, and full
+`yield from` delegation edge cases, advanced `match` patterns, and full
 multiple-inheritance MRO are deferred. Keyword arguments, keyword-only
 parameters, `**kwargs`, decorators, relative imports, and project imports are
 implemented.
@@ -608,8 +608,7 @@ The compiler rejects these with a located "unsupported" error in v0.1:
 - `except*` and exception groups
 - match rest patterns, mapping rest patterns, and positional class patterns
 - `complex`
-- generator `throw`, generator `finally` cleanup on `close`, and `yield from`
-  delegation edge cases
+- `yield from` delegation edge cases (PEP 479 and nested swallow/rethrow)
 - `pickle`, `weakref`, `ctypes`, and most modules outside the runtime shim list
 
 ## 18. Test obligations

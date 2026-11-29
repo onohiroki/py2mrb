@@ -134,10 +134,10 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 | --- | --- |
 | Compile | 500 / 540 (92.6%) |
 | Skip output (`SKIP`) | 26 |
-| Timeout | 2 |
-| Exact output match | 304 |
-| Output mismatch | 168 |
-| Effective match rate | 304 / 472 (64.4% of runnable, non-skipped) |
+| Timeout | 3 |
+| Exact output match | 316 |
+| Output mismatch | 155 |
+| Effective match rate | 316 / 471 (67.1% of runnable, non-skipped) |
 | `tests/float` compile/run | 51 / 64 compiled, 51 exact matches |
 
 Binary data (`bytes`, `bytearray`, `memoryview`), `frozenset`, `struct`,
@@ -147,8 +147,8 @@ shims raised compile acceptance from 375 to 500.
 CPython is the oracle for tests it can run; `.exp` is used only as a fallback
 for MicroPython-specific tests. The remaining compile failures are mostly deliberate profile exclusions
 (`eval`/`exec`/`globals`) and async. The remaining behavioral mismatches are
-concentrated in generator `throw`/`finally` semantics, multiple-inheritance
-MRO, descriptors, and a few class edge cases.
+concentrated in `yield from` delegation edge cases, multiple-inheritance MRO,
+descriptors, and a few class edge cases.
 
 Run the measurements with:
 

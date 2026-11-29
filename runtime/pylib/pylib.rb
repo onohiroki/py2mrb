@@ -4026,6 +4026,7 @@ module Py
       return cls.instance_variable_get(:@__name__).to_s
     end
     return "date" if cls == PyDate
+    return "generator" if cls == PyGenerator
     return "datetime" if cls == PyDatetime
     return "timedelta" if cls == PyTimedelta
     return "property" if cls == PropertyObject
@@ -5221,13 +5222,60 @@ module Py
   end
 
   def self.yield_from(yielder, value)
-    value.each { |item| yielder.yield(item) }
-    nil
+    if value.is_a?(PyGenerator)
+      sent = nil
+      loop do
+        begin
+          if sent.is_a?(GeneratorSentException)
+            item = value.py_throw(sent.exception)
+          else
+            item = value.py_send(sent)
+          end
+        rescue Py::StopIteration => stop
+          return stop.py_args.empty? ? nil : stop.py_args[0]
+        end
+        begin
+          sent = yielder.yield(item)
+        rescue Py::GeneratorExit => exit_error
+          value.py_close
+          raise exit_error
+        rescue Py::Exception => error
+          sent = GeneratorSentException.new(error)
+        end
+      end
+    end
+    iterator = Py.iter(value)
+    sent = nil
+    loop do
+      begin
+        if sent.is_a?(GeneratorSentException)
+          if iterator.respond_to?(:throw)
+            item = iterator.throw(sent.exception)
+          else
+            raise sent.exception
+          end
+        else
+          item = Py.next(iterator)
+        end
+      rescue Py::StopIteration => stop
+        return stop.py_args.empty? ? nil : stop.py_args[0]
+      end
+      begin
+        sent = yielder.yield(item)
+      rescue Py::GeneratorExit => exit_error
+        iterator.close if iterator.respond_to?(:close)
+        raise exit_error
+      rescue Py::Exception => error
+        sent = GeneratorSentException.new(error)
+      end
+    end
   end
 
   def self.next(value, *default)
     begin
-      if value.is_a?(Enumerator)
+      if value.is_a?(PyGenerator)
+        value.py_next
+      elsif value.is_a?(Enumerator)
         value.py_send(nil)
       else
         value.next
@@ -5235,7 +5283,7 @@ module Py
     rescue => error
       if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
         return default[0] unless default.empty?
-        raise Py::StopIteration, "StopIteration"
+        raise error
       end
       raise error
     end
@@ -5243,6 +5291,9 @@ module Py
 
   def self.iterator(value)
     return value if value.is_a?(Enumerator)
+    return value if value.is_a?(PyGenerator)
+    return value if value.respond_to?(:next) && !value.is_a?(String) &&
+      !value.is_a?(Array) && !value.is_a?(Py::Tuple) && !value.is_a?(Py::Dict)
     return value.each if value.is_a?(Py::Bytes) || value.is_a?(Py::MemoryView)
     to_array(value).each
   end
@@ -5342,6 +5393,18 @@ module Py
       return kwargs["default"] if kwargs.key?("default")
       raise Py::KeyError.new(key)
     end
+    if object.is_a?(PyGenerator)
+      case name
+      when "next", "__next__"
+        return object.py_next
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
+    end
     if object.is_a?(Enumerator)
       case name
       when "send"
@@ -5363,6 +5426,18 @@ module Py
       order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
       signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
       return call_method(object, name, length, order, signed)
+    end
+    if object.is_a?(PyGenerator)
+      case name
+      when "next", "__next__"
+        return object.py_next
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
     end
     if object.is_a?(Enumerator)
       case name
@@ -5403,6 +5478,18 @@ module Py
     name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
+    end
+    if object.is_a?(PyGenerator)
+      case name
+      when "next", "__next__"
+        return object.py_next
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
     end
     if object.is_a?(Enumerator)
       case name
@@ -7889,6 +7976,189 @@ module DatetimeModule
   end
 end
 
+class GeneratorExit < Py::BaseException; end
+
+module Py
+  GeneratorExit = ::GeneratorExit
+end
+
+class GeneratorReturnSignal < Exception
+  attr_reader :value
+
+  def initialize(value)
+    @value = value
+    super("generator return")
+  end
+end
+
+class GeneratorSentException
+  attr_reader :exception
+
+  def initialize(exception)
+    @exception = exception
+  end
+end
+
+class GeneratorThrowSignal
+  attr_reader :exception
+
+  def initialize(exception)
+    @exception = exception
+  end
+end
+
+class GeneratorYielder
+  def yield(value)
+    result = Fiber.yield(value)
+    if result.is_a?(GeneratorThrowSignal)
+      raise result.exception
+    end
+    result
+  end
+end
+
+class PyGenerator
+  def initialize(&block)
+    @block = block
+    @fiber = nil
+    @started = false
+    @closed = false
+    @return_value = nil
+  end
+
+  def py_closed?
+    @closed
+  end
+
+  def py_start
+    return if @fiber
+    @fiber = Fiber.new do
+      @started = true
+      @return_value = @block.call(GeneratorYielder.new)
+    end
+  end
+
+  def py_resume(value = nil)
+    raise Py::StopIteration if @closed
+    py_start
+    @started = true
+    begin
+      result = @fiber.resume(value)
+    rescue GeneratorReturnSignal => signal
+      @closed = true
+      @return_value = signal.value
+      raise Py::StopIteration.new(@return_value)
+    rescue FiberError => error
+      @closed = true
+      raise Py::StopIteration
+    end
+    unless @fiber.alive?
+      @closed = true
+      if @return_value.nil?
+        raise Py::StopIteration
+      end
+      raise Py::StopIteration.new(@return_value)
+    end
+    result
+  end
+
+  def py_next
+    py_resume(nil)
+  end
+
+  def next
+    py_next
+  end
+
+  def py_send(value = nil)
+    if !@started && !value.nil?
+      raise Py::TypeError, "can't send non-None value to a just-started generator"
+    end
+    py_resume(value)
+  end
+
+  def py_throw(exception_type, value = nil)
+    exception = if exception_type.is_a?(Py::BaseException)
+      exception_type
+    elsif exception_type.is_a?(Class)
+      if value.nil?
+        exception_type.new
+      elsif value.is_a?(exception_type)
+        value
+      else
+        exception_type.new(value)
+      end
+    else
+      Py::TypeError.new("exceptions must derive from BaseException")
+    end
+    if !@started
+      @closed = true
+      raise exception
+    end
+    py_start
+    begin
+      result = @fiber.resume(GeneratorThrowSignal.new(exception))
+    rescue GeneratorReturnSignal => signal
+      @closed = true
+      raise Py::StopIteration.new(signal.value)
+    end
+    unless @fiber.alive?
+      @closed = true
+      raise Py::StopIteration, ""
+    end
+    result
+  end
+
+  def py_close
+    return nil if @closed
+    if !@started
+      @closed = true
+      return nil
+    end
+    begin
+      result = @fiber.resume(GeneratorThrowSignal.new(Py::GeneratorExit.new))
+      unless @fiber.alive?
+        @closed = true
+        return nil
+      end
+      @closed = true
+      raise Py::RuntimeError, "generator ignored GeneratorExit"
+    rescue GeneratorReturnSignal
+      @closed = true
+      nil
+    rescue Py::GeneratorExit, Py::StopIteration
+      @closed = true
+      nil
+    rescue Py::Exception => error
+      @closed = true
+      raise error
+    rescue => error
+      @closed = true
+      raise Py::RuntimeError, error.message
+    end
+  end
+
+  def each
+    while true
+      begin
+        value = py_next
+      rescue Py::StopIteration
+        break
+      end
+      yield value
+    end
+    self
+  end
+
+  def to_s
+    "<generator object at 0x" + object_id.to_s(16) + ">"
+  end
+
+  def inspect
+    to_s
+  end
+end
+
 module PyHostBridge
   class HostModule
     def initialize(name, values)
@@ -8180,6 +8450,19 @@ module PyCall
 
   def self.exception_stack
     @exception_stack ||= []
+  end
+
+  def self.generator_return(value)
+    raise GeneratorReturnSignal.new(value)
+  end
+
+  def self.next_item(iterator)
+    begin
+      value = Py.next(iterator)
+      return Py.tuple([true, value])
+    rescue Py::StopIteration
+      return Py.tuple([false, nil])
+    end
   end
 
   def self.raise_from(exception, cause)

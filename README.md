@@ -183,7 +183,7 @@ The current compiler implements:
 | Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Deferred: generator `throw`/`finally` semantics, match rest/positional-class
+Deferred: `yield from` delegation edge cases, match rest/positional-class
 patterns, multiple-inheritance MRO beyond the first base, `import *`, complex
 numbers, async, threads, and most of the standard library.
 

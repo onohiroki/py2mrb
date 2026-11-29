@@ -288,7 +288,7 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		}
 		index := s.irep.AddChild(blockIrep)
 		base := s.alloc(2)
-		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("Enumerator"))
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyGenerator"))
 		s.emit(bytecode.OpBLOCK, uint32(base+1), uint32(index))
 		s.emit(bytecode.OpSENDB, uint32(base), s.sym("new"), 0)
 		s.emit(bytecode.OpRETURN, uint32(base))
@@ -351,6 +351,7 @@ func (c *Compiler) applyDecorators(s *scope, decorators []ast.Expr, value int) {
 func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, params []*ast.Arg) *bytecode.Irep {
 	b := c.newScope(parent, scopeMethod)
 	b.yieldSlot = 1
+	b.generator = true
 	b.selfName = parent.selfName
 	for name, ok := range parent.globalNames {
 		b.globalNames[name] = ok
