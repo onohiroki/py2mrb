@@ -488,14 +488,9 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 		c.failNode(def, "decorators are not implemented yet")
 		return
 	}
-	if len(def.Bases) > 1 {
-		c.failNode(def, "multiple inheritance is not implemented yet")
-		return
-	}
-
 	base := parent.alloc(2)
 	parent.emit(bytecode.OpLOADNIL, uint32(base))
-	if len(def.Bases) == 1 {
+	if len(def.Bases) >= 1 {
 		if name, ok := def.Bases[0].(*ast.Name); ok && name.Id == "object" {
 			parent.emit(bytecode.OpLOADNIL, uint32(base+1))
 		} else {

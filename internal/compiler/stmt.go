@@ -339,6 +339,10 @@ func (c *Compiler) deleteTarget(s *scope, target ast.Expr) {
 		}
 		dst := s.alloc(1)
 		c.emitPyCall(s, "delitem", []int{obj, index}, dst)
+	case *ast.Tuple:
+		for _, item := range t.Elts {
+			c.deleteTarget(s, item)
+		}
 	case *ast.Attribute:
 		obj := s.alloc(1)
 		c.compileExpr(s, t.Value, obj)
@@ -614,15 +618,17 @@ func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label) {
 			for _, item := range tuple.Elts {
 				classReg := s.alloc(1)
 				c.compileExpr(s, item, classReg)
-				s.emit(bytecode.OpRESCUE, uint32(exc), uint32(classReg))
-				s.asm.jmpIf(bytecode.OpJMPIF, classReg, bodyLabel)
+				match := s.alloc(1)
+				c.emitPyCall(s, "exception_match", []int{exc, classReg}, match)
+				s.asm.jmpIf(bytecode.OpJMPIF, match, bodyLabel)
 			}
 			s.asm.jmp(nextLabel)
 		} else {
 			classReg := s.alloc(1)
 			c.compileExpr(s, handler.Type, classReg)
-			s.emit(bytecode.OpRESCUE, uint32(exc), uint32(classReg))
-			s.asm.jmpIf(bytecode.OpJMPIF, classReg, bodyLabel)
+			match := s.alloc(1)
+			c.emitPyCall(s, "exception_match", []int{exc, classReg}, match)
+			s.asm.jmpIf(bytecode.OpJMPIF, match, bodyLabel)
 			s.asm.jmp(nextLabel)
 		}
 

@@ -128,15 +128,19 @@ func (c *Compiler) compileConstant(s *scope, e *ast.Constant, dst int) {
 		c.compileInteger(s, dst, int64(v))
 	case *big.Int:
 		c.compileBigInt(s, dst, v)
+	case *ast.EllipsisValue, ast.EllipsisValue:
+		c.loadPyModule(s, dst)
+		s.emit(bytecode.OpGETMCNST, uint32(dst), s.sym("Ellipsis"))
+		return
 	case float64:
 		index := s.irep.PoolIndex(bytecode.FloatEntry(v))
 		s.emit(bytecode.OpLOADL, uint32(dst), uint32(index))
 	case string:
 		c.compileStringLiteral(s, dst, v)
 	case []byte:
-		literal := s.alloc(1)
-		c.compileStringLiteral(s, literal, string(v))
-		c.emitPyCall(s, "bytes_literal", []int{literal}, dst)
+		index := s.irep.PoolIndex(bytecode.StringEntry(string(v)))
+		s.emit(bytecode.OpSTRING, uint32(dst), uint32(index))
+		c.emitPyCall(s, "bytes_literal", []int{dst}, dst)
 	default:
 		c.failNode(e, "unsupported literal %T", e.Value)
 	}
@@ -239,6 +243,11 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 	case "frozenset":
 		c.loadPyModule(s, base)
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("FrozenSet"))
+		s.emitMove(dst, base)
+		return
+	case "Ellipsis":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Ellipsis"))
 		s.emitMove(dst, base)
 		return
 	case "memoryview":
@@ -623,7 +632,7 @@ func (c *Compiler) compileMethodCall(s *scope, fn *ast.Attribute, args []ast.Exp
 	}
 	receiver := s.alloc(1)
 	c.compileExpr(s, fn.Value, receiver)
-	base := s.alloc(2 + len(args))
+	base := s.alloc(3 + len(args))
 	c.loadPyModule(s, base)
 	s.emitMove(base+1, receiver)
 	c.compileStringLiteral(s, base+2, fn.Attr)

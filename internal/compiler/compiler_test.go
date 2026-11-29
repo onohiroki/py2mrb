@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/ludo-technologies/grove/python/parser"
@@ -36,10 +35,9 @@ func TestCompileRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCompileUnsupportedMultipleInheritance(t *testing.T) {
-	_, err := compileSource(t, "class C(A, B):\n    pass\n")
-	if err == nil || !strings.Contains(err.Error(), "multiple inheritance") {
-		t.Fatalf("err = %v, want a multiple-inheritance error", err)
+func TestCompileMultipleInheritanceUsesFirstBase(t *testing.T) {
+	if _, err := compileSource(t, "class C(A, B):\n    pass\n"); err != nil {
+		t.Fatalf("Compile: %v", err)
 	}
 }
 

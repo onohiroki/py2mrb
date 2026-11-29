@@ -13,8 +13,32 @@ PY2MRB_MATH_DOMAIN_ERROR = Math::DomainError
 
 module Py
   class Bool; end
+  class TypeMeta; end
+  class EllipsisObject
+    def to_s; "Ellipsis"; end
+    def inspect; "Ellipsis"; end
+    def hash; 1; end
+    def eql?(other); other.is_a?(Py::EllipsisObject); end
+    def ==(other); other.is_a?(Py::EllipsisObject); end
+  end
+  Ellipsis ||= EllipsisObject.new
 
-  class BaseException < StandardError; end
+  class BaseException < StandardError
+    def initialize(*parts)
+      @py_args = parts
+      if parts.empty?
+        super("")
+      elsif parts.length == 1
+        super(parts[0].to_s)
+      else
+        super(parts.map { |part| part.to_s }.join(", "))
+      end
+    end
+
+    def py_args
+      @py_args || []
+    end
+  end
   class Exception < BaseException; end
   class ArithmeticError < Exception; end
   class ZeroDivisionError < ArithmeticError; end
@@ -93,6 +117,7 @@ module Py
     end
 
     def *(count)
+      return Py::Tuple.new([]) if count <= 0
       Py::Tuple.new(@items * count)
     end
 
@@ -331,6 +356,7 @@ module Py
     end
 
     def [](key)
+      raise Py::KeyError.new(key) unless @values.key?(normalize(key))
       @values[normalize(key)]
     end
 
@@ -352,6 +378,39 @@ module Py
       value = @values.delete(normalized)
       @keys.delete(key)
       value
+    end
+
+    def popitem
+      raise Py::KeyError, "popitem(): dictionary is empty" if @keys.empty?
+      key = @keys[@keys.length - 1]
+      value = @values.delete(normalize(key))
+      @keys.delete(key)
+      Py.tuple([key, value])
+    end
+
+    def setdefault(key, default = nil)
+      return @values[normalize(key)] if @values.key?(normalize(key))
+      self[key] = default
+      default
+    end
+
+    def union(other)
+      out = copy
+      if other.is_a?(Py::Dict)
+        other.each { |key| out[key] = other[key] }
+      else
+        to_array(other).each do |entry|
+          pair = entry.to_a
+          out[pair[0]] = pair[1]
+        end
+      end
+      out
+    end
+
+    def self.fromkeys(keys, value = nil)
+      out = Py::Dict.new
+      keys.each { |key| out[key] = value }
+      out
     end
 
     def keys
@@ -467,7 +526,7 @@ module Py
 
     def pop
       raise Py::KeyError, "pop from an empty set" if @items.empty?
-      @items.pop
+      @items.shift
     end
 
     def subset_of(other)
@@ -488,18 +547,22 @@ module Py
       length > other.length && superset_of(other)
     end
 
-    def update(other)
-      other.each { |item| add(item) }
+    def update(*others)
+      others.each { |other| other.each { |item| add(item) } }
       nil
     end
 
-    def intersection_update(other)
-      @items.each { |item| discard(item) unless other.include?(item) }
+    def intersection_update(*others)
+      others.each do |other|
+        @items.dup.each { |item| discard(item) unless other.include?(item) }
+      end
       nil
     end
 
-    def difference_update(other)
-      other.each { |item| discard(item) }
+    def difference_update(*others)
+      others.each do |other|
+        other.to_a.dup.each { |item| discard(item) }
+      end
       nil
     end
 
@@ -851,6 +914,12 @@ module Py
           value += @step
         end
       end
+    end
+
+    def to_a
+      result = []
+      each { |item| result << item }
+      result
     end
 
     def to_s
@@ -1462,15 +1531,18 @@ module Py
       end
 
       def write(value)
+        raise Py::ValueError, "I/O operation on closed file" if @closed
         text = value.to_s
         before = @value[0, @pos].to_s
-        after = @value[@pos, @value.length - @pos].to_s
+        after_start = @pos + text.length
+        after = after_start < @value.length ? @value[after_start, @value.length - after_start].to_s : ""
         @value = before + text + after
         @pos += text.length
         text.length
       end
 
       def read(size = -1)
+        raise Py::ValueError, "I/O operation on closed file" if @closed
         if size.nil? || size < 0
           text = @value[@pos, @value.length - @pos].to_s
           @pos = @value.length
@@ -1496,7 +1568,25 @@ module Py
       end
 
       def getvalue
+        raise Py::ValueError, "I/O operation on closed file" if @closed
         @value
+      end
+
+      def to_s
+        "<io.StringIO object at 0x" + object_id.to_s(16) + ">"
+      end
+
+      def inspect
+        to_s
+      end
+
+      def __enter__
+        self
+      end
+
+      def __exit__(exception_type, exception_value, traceback)
+        close
+        nil
       end
 
       def seek(position, whence = 0)
@@ -1535,38 +1625,44 @@ module Py
   class Deque
     include Enumerable
 
-    def initialize(initial = nil)
+    def initialize(initial = nil, maxlen = nil)
       @items = []
+      @maxlen = maxlen
+      raise Py::ValueError, "maxlen must be non-negative" if !maxlen.nil? && maxlen < 0
       if initial
-        initial.each { |item| @items << item }
+        initial.each { |item| append(item) }
       end
     end
 
     def append(item)
+      @items.shift if !@maxlen.nil? && @items.length >= @maxlen
       @items << item
       nil
     end
 
     def appendleft(item)
+      @items.pop if !@maxlen.nil? && @items.length >= @maxlen
       @items.insert(0, item)
       nil
     end
 
     def pop
+      raise Py::IndexError, "pop from an empty deque" if @items.empty?
       @items.pop
     end
 
     def popleft
+      raise Py::IndexError, "pop from an empty deque" if @items.empty?
       @items.shift
     end
 
     def extend(items)
-      items.each { |item| @items << item }
+      items.each { |item| append(item) }
       nil
     end
 
     def extendleft(items)
-      items.each { |item| @items.insert(0, item) }
+      items.each { |item| appendleft(item) }
       nil
     end
 
@@ -1580,11 +1676,20 @@ module Py
     end
 
     def [](index)
-      @items[index]
+      if index.is_a?(Py::Slice)
+        raise Py::TypeError, "sequence index must be integer"
+      end
+      position = index
+      position += @items.length if position < 0
+      raise Py::IndexError, "deque index out of range" if position < 0 || position >= @items.length
+      @items[position]
     end
 
     def []=(index, value)
-      @items[index] = value
+      position = index
+      position += @items.length if position < 0
+      raise Py::IndexError, "deque assignment index out of range" if position < 0 || position >= @items.length
+      @items[position] = value
     end
 
     def each(&block)
@@ -2088,8 +2193,8 @@ module Py
       Py.id(x)
     end
 
-    def self.int(x = 0)
-      Py.int(x)
+    def self.int(x = 0, *rest)
+      rest.empty? ? Py.int(x) : Py.int(x, rest[0])
     end
 
     def self.isinstance(x, classes)
@@ -2136,8 +2241,12 @@ module Py
       Py.ord(x)
     end
 
-    def self.pow(a, b)
-      Py.pow(a, b)
+    def self.pow(a, b, *rest)
+      if rest.empty?
+        Py.pow(a, b)
+      else
+        Py.pow_mod(a, b, rest[0])
+      end
     end
 
     def self.print(*args)
@@ -2184,8 +2293,16 @@ module Py
       Py.tuple(x)
     end
 
-    def self.type(x)
-      Py.type(x)
+    def self.type(*args)
+      raise Py::TypeError, "type() takes 1 or 3 arguments" if args.length != 1 && args.length != 3
+      if args.length == 3
+        raise Py::TypeError, "type() argument 2 must be a tuple" unless args[1].is_a?(Py::Tuple) || args[1].is_a?(Array)
+        raise Py::TypeError, "type() argument 3 must be a dict" unless args[2].is_a?(Py::Dict)
+        args[1].to_a.each do |base|
+          raise Py::TypeError, "bases must be types" unless base.is_a?(Class)
+        end
+      end
+      Py.type(args[0])
     end
 
     def self.zip(*values)
@@ -2288,10 +2405,10 @@ module Py
           value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
           value.is_a?(Py::Set) || value.is_a?(Py::Range)
       value.length > 0
-    elsif value.respond_to?(:__len__)
+    elsif custom_method?(value, "__bool__")
+      truthy(value.__bool__)
+    elsif custom_method?(value, "length")
       len(value) != 0
-    elsif value.respond_to?(:__bool__)
-      value.__bool__ == true
     else
       true
     end
@@ -2316,7 +2433,7 @@ module Py
 
   def self.iadd(a, b)
     if a.is_a?(Array)
-      a.concat(b.is_a?(Py::Tuple) ? b.to_a : b)
+      a.concat(to_array(b))
       return a
     end
     augmented(a, b, "add", "__iadd__")
@@ -2370,6 +2487,17 @@ module Py
     augmented(a, b, "bitand", "__iand__")
   end
 
+  def self.imatmul(a, b)
+    augmented(a, b, "matmul", "__imatmul__")
+  end
+
+  def self.matmul(a, b)
+    if custom_method?(a, "__matmul__")
+      return a.send("__matmul__", b)
+    end
+    raise Py::TypeError, "unsupported operand type(s) for @"
+  end
+
   def self.add(a, b)
     begin
       add_impl(a, b)
@@ -2415,11 +2543,18 @@ module Py
 
   def self.mul(a, b)
     if a.is_a?(String) && b.is_a?(Integer)
+      b <= 0 ? "" : a * b
+    elsif a.is_a?(Py::Set) || b.is_a?(Py::Set)
+      raise Py::TypeError, "unsupported operand type(s) for *"
+    elsif a.is_a?(Py::Tuple)
+      raise Py::TypeError, "can't multiply sequence by non-int" unless b.is_a?(Integer)
       a * b
-    elsif a.is_a?(Array) && b.is_a?(Integer)
-      a * b
-    elsif a.is_a?(Integer) && b.is_a?(Array)
+    elsif a.is_a?(Integer) && b.is_a?(Py::Tuple)
       b * a
+    elsif a.is_a?(Array) && b.is_a?(Integer)
+      b <= 0 ? [] : a * b
+    elsif a.is_a?(Integer) && b.is_a?(Array)
+      a <= 0 ? [] : b * a
     elsif a.is_a?(Py::Bytes) && b.is_a?(Integer)
       a * b
     elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
@@ -2469,6 +2604,9 @@ module Py
   end
 
   def self.mod(a, b)
+    if a.is_a?(Py::Bytes)
+      return Py::Bytes.new(format_percent(String.new(a), b, true))
+    end
     if a.is_a?(String)
       return format_percent(a, b)
     end
@@ -2481,9 +2619,13 @@ module Py
     x % y
   end
 
-  def self.percent_value(value, type, flags, width, precision)
+  def self.percent_value(value, type, flags, width, precision, bytes_mode = false)
     if type == "s" || type == "r" || type == "a"
-      body = type == "s" ? str(value) : (type == "r" ? repr(value) : ascii(value))
+      if bytes_mode && type == "s" && value.is_a?(Py::Bytes)
+        body = String.new(value)
+      else
+        body = type == "s" ? str(value) : (type == "r" ? repr(value) : ascii(value))
+      end
       body = body[0, precision] if precision && precision < body.length
       fill = flags.include?("0") && !flags.include?("-") ? "0" : " "
       align = flags.include?("-") ? "<" : ">"
@@ -2526,7 +2668,7 @@ module Py
     format_value(value, spec)
   end
 
-  def self.format_percent(format, values)
+  def self.format_percent(format, values, bytes_mode = false)
     mapping = nil
     if values.is_a?(Py::Dict)
       mapping = values
@@ -2600,12 +2742,42 @@ module Py
         type = format[index, 1]
         index += 1
       end
-      out += percent_value(value, type, flags, width, precision)
+      out += percent_value(value, type, flags, width, precision, bytes_mode)
     end
     out
   end
 
-  def self.pow(a, b)
+  def self.pow_mod(base, exponent, modulus)
+    raise Py::TypeError, "pow() 3rd argument not allowed unless all arguments are integers" unless base.is_a?(Integer) && exponent.is_a?(Integer) && modulus.is_a?(Integer)
+    raise Py::ValueError, "pow() 3rd argument cannot be 0" if modulus == 0
+    if exponent < 0
+      raise Py::ValueError, "base is not invertible" if base.gcd(modulus) != 1
+      inverse = 1
+      candidate = 1
+      while candidate < modulus.abs
+        if (base * candidate) % modulus == 1
+          inverse = candidate
+          break
+        end
+        candidate += 1
+      end
+      base = inverse
+      exponent = -exponent
+    end
+    result = 1 % modulus
+    factor = base % modulus
+    while exponent > 0
+      result = (result * factor) % modulus if exponent % 2 == 1
+      factor = (factor * factor) % modulus
+      exponent = exponent / 2
+    end
+    result
+  end
+
+  def self.pow(a, b, *rest)
+    unless rest.empty?
+      return pow_mod(a, b, rest[0])
+    end
     base = num(a)
     exponent = num(b)
     if (base == 0 || base == 0.0) && exponent < 0 && exponent > -Float::INFINITY
@@ -2622,6 +2794,9 @@ module Py
   end
 
   def self.neg(a)
+    if custom_method?(a, "__neg__")
+      return a.send("__neg__")
+    end
     -num(a)
   rescue Py::Exception => error
     raise error
@@ -2630,10 +2805,20 @@ module Py
   end
 
   def self.pos(a)
+    if custom_method?(a, "__pos__")
+      return a.send("__pos__")
+    end
     +num(a)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.invert(a)
+    if custom_method?(a, "__invert__")
+      return a.send("__invert__")
+    end
     ~num(a)
   rescue Py::Exception => error
     raise error
@@ -2642,6 +2827,9 @@ module Py
   end
 
   def self.abs(a)
+    if custom_method?(a, "__abs__")
+      return a.send("__abs__")
+    end
     num(a).abs
   end
 
@@ -2711,6 +2899,11 @@ module Py
       return false
     end
     if a.is_a?(Py::Bytes) || b.is_a?(Py::Bytes)
+      if a.is_a?(Py::Bytes) && b.is_a?(Py::ArrayModule::ArrayType)
+        return String.new(a) == b.tobytes
+      elsif b.is_a?(Py::Bytes) && a.is_a?(Py::ArrayModule::ArrayType)
+        return String.new(b) == a.tobytes
+      end
       return false unless a.is_a?(Py::Bytes) && b.is_a?(Py::Bytes)
       return String.new(a) == String.new(b)
     end
@@ -2936,6 +3129,8 @@ module Py
       value.length
     elsif value.is_a?(String)
       char_length(value)
+    elsif value.is_a?(Enumerator)
+      to_array(value).length
     elsif value.respond_to?(:length)
       value.length
     else
@@ -2988,7 +3183,9 @@ module Py
       value.keys
     elsif value.is_a?(Enumerator)
       to_array(value)
-    elsif value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) || value.is_a?(Py::Range)
+    elsif value.is_a?(Array)
+      custom_method?(value, "each") ? to_array(value) : value
+    elsif value.is_a?(String) || value.is_a?(Py::Tuple) || value.is_a?(Py::Range)
       value
     elsif value.respond_to?(:each)
       to_array(value)
@@ -3010,6 +3207,8 @@ module Py
       value.to_a.dup
     elsif value.is_a?(Py::Tuple)
       value.to_a.dup
+    elsif value.is_a?(Py::Range)
+      value.to_a
     elsif value.is_a?(Hash)
       value.keys
     elsif value.is_a?(Enumerator)
@@ -3255,7 +3454,7 @@ module Py
       return value[index]
     end
     if value.is_a?(Py::Dict)
-      raise Py::KeyError, repr(index) unless value.key?(index)
+      raise Py::KeyError.new(index) unless value.key?(index)
       return value[index]
     end
     if value.is_a?(Py::Set)
@@ -3309,6 +3508,9 @@ module Py
       return value[index] = item
     end
     if value.is_a?(Py::ArrayModule::ArrayType)
+      return value[index] = item
+    end
+    if value.is_a?(Py::Deque)
       return value[index] = item
     end
     if value.is_a?(Py::ByteArray)
@@ -3370,10 +3572,25 @@ module Py
 
   def self.dict(hash = nil)
     out = Py::Dict.new
+    if hash.nil?
+      return out
+    end
     if hash.is_a?(Py::Dict)
       hash.each { |key| out[key] = hash[key] }
     elsif hash.is_a?(Hash)
       hash.each { |key, value| out[key] = value }
+    else
+      to_array(hash).each do |entry|
+        if entry.is_a?(Py::Tuple) || entry.is_a?(Array)
+          pair = entry.to_a
+        else
+          pair = to_array(entry)
+        end
+        if pair.length != 2
+          raise Py::ValueError, "dictionary update sequence element has length " + pair.length.to_s
+        end
+        out[pair[0]] = pair[1]
+      end
     end
     out
   end
@@ -3409,7 +3626,56 @@ module Py
     value < 0 ? -number : number
   end
 
-  def self.int(value = 0)
+  def self.int(value = 0, base = nil)
+    if value.is_a?(String) || value.is_a?(Py::Bytes)
+      text = String.new(value).strip
+      base = 10 if base.nil?
+      base = base.to_i
+      if base == 0
+        if text.start_with?("0x") || text.start_with?("0X")
+          base = 16
+        elsif text.start_with?("0o") || text.start_with?("0O")
+          base = 8
+        elsif text.start_with?("0b") || text.start_with?("0B")
+          base = 2
+        elsif text.length > 1 && text.start_with?("0")
+          base = 8
+        else
+          base = 10
+        end
+      end
+      raise Py::ValueError, "int() base must be >= 2 and <= 36" if base < 2 || base > 36
+      negative = false
+      if text.start_with?("+")
+        text = text[1, text.length - 1]
+      elsif text.start_with?("-")
+        negative = true
+        text = text[1, text.length - 1]
+      end
+      prefix = case base
+      when 16 then ["0x", "0X"]
+      when 8 then ["0o", "0O"]
+      when 2 then ["0b", "0B"]
+      else []
+      end
+      prefix.each do |marker|
+        text = text[marker.length, text.length - marker.length] if text.start_with?(marker)
+      end
+      raise Py::ValueError, "invalid literal for int()" if text.empty?
+      value_number = 0
+      text.each_char do |char|
+        code = char.ord
+        digit = -1
+        digit = code - 48 if code >= 48 && code <= 57
+        digit = code - 87 if code >= 97 && code <= 122
+        digit = code - 55 if code >= 65 && code <= 90
+        if digit < 0 || digit >= base
+          raise Py::ValueError, "invalid literal for int() with base " + base.to_s + ": " + repr(value)
+        end
+        value_number = value_number * base + digit
+      end
+      return negative ? -value_number : value_number
+    end
     if value.nil?
       0
     elsif value == true
@@ -3423,8 +3689,10 @@ module Py
         raise Py::OverflowError, "cannot convert float infinity to integer"
       end
       float_to_int(value)
+    elsif value.is_a?(Integer)
+      value
     else
-      value.to_i
+      raise Py::TypeError, "int() argument must be a string, a bytes-like object or a number"
     end
   end
 
@@ -3605,6 +3873,8 @@ module Py
   end
 
   def self.class_name(cls)
+    return "type" if cls == Py::TypeMeta
+    return "ellipsis" if cls == Py::EllipsisObject
     return "bool" if cls == Py::Bool || cls == TrueClass || cls == FalseClass
     return "int" if cls == Integer
     return "float" if cls == Float
@@ -3637,14 +3907,18 @@ module Py
   end
 
   def self.bytes_repr(value)
-    out = "b'"
-    index = 0
     raw = String.new(value)
+    quote = "'"
+    if raw.include?("'") && !raw.include?("\"")
+      quote = "\""
+    end
+    out = "b" + quote
+    index = 0
     while index < raw.length
       byte = raw.getbyte(index)
       if byte == 92
         out += "\\\\"
-      elsif byte == 39
+      elsif byte == 39 && quote == "'"
         out += "\\'"
       elsif byte == 10
         out += "\\n"
@@ -3660,7 +3934,7 @@ module Py
       end
       index += 1
     end
-    out + "'"
+    out + quote
   end
 
   def self.float_to_bits(value, size)
@@ -3922,8 +4196,10 @@ module Py
 
   def self.str(value = "", *rest)
     if value.is_a?(Py::BaseException)
-      message = value.message
-      return message.nil? ? "" : message
+      return "" if value.py_args.empty?
+      return value.py_args.map { |part| str(part) }.join(", ")
+    elsif value.is_a?(Py::EllipsisObject)
+      "Ellipsis"
     elsif value.is_a?(Py::Bytes)
       raise Py::TypeError, "str() takes at most 3 arguments" if rest.length > 2
       return String.new(value) unless rest.empty?
@@ -3997,9 +4273,10 @@ module Py
 
   def self.repr(value)
     if value.is_a?(Py::BaseException)
-      message = value.message
-      return class_name(value.class) + "()" if message.nil? || message == ""
-      return class_name(value.class) + "(" + repr(message) + ")"
+      return class_name(value.class) + "()" if value.py_args.empty?
+      return class_name(value.class) + "(" + value.py_args.map { |part| repr(part) }.join(", ") + ")"
+    elsif value.is_a?(Py::EllipsisObject)
+      "Ellipsis"
     elsif value.is_a?(Py::ByteArray)
       "bytearray(" + bytes_repr(value) + ")"
     elsif value.is_a?(Py::Bytes)
@@ -4020,6 +4297,8 @@ module Py
       list_repr(value)
     elsif value.is_a?(Py::MemoryView)
       value.to_s
+    elsif value.is_a?(Class)
+      "<class '" + class_name(value) + "'>"
     elsif value.is_a?(Method) || value.is_a?(Proc)
       "<function " + (value.respond_to?(:name) ? value.name.to_s : "lambda") + ">"
     else
@@ -4280,6 +4559,7 @@ module Py
     return str(value) if spec.nil? || spec == ""
     fill, align, sign, alternate, zero, width, grouping, precision, type =
       parse_format_spec(spec)
+    fill = "0" if zero && fill == " "
     if type == ""
       if value.is_a?(Integer) || value == true || value == false
         type = "d"
@@ -4313,7 +4593,7 @@ module Py
         body = value
       end
       fill = "0" if zero && align.nil?
-      return pad_formatted("", "", body, fill, align, width, false)
+      return pad_formatted("", "", body, fill, align, width, true)
     end
     numeric = false
     negative = false
@@ -4422,6 +4702,11 @@ module Py
   end
 
   def self.call_builtin(name, args, kwargs)
+    if name == "dict"
+      result = args.empty? ? Py.dict : Py.dict(args[0])
+      kwargs.each { |key| result[key] = kwargs[key] }
+      return result
+    end
     if name == "print"
       sep = kwargs.key?("sep") ? str(kwargs["sep"]) : " "
       ending = kwargs.key?("end") ? str(kwargs["end"]) : "\n"
@@ -4536,6 +4821,9 @@ module Py
   end
 
   def self.getattr_required(object, name)
+    if object.is_a?(Py::BaseException) && name == "args"
+      return Py.tuple(object.py_args)
+    end
     if !object.is_a?(Module)
       deleted = ("@__py_deleted_" + name).to_sym
       raise Py::AttributeError, "attribute '" + name + "' was deleted" if object.instance_variable_defined?(deleted)
@@ -4732,6 +5020,8 @@ module Py
       raise Py::ValueError, error.to_s
     rescue RangeError => error
       raise Py::OverflowError, error.to_s
+    rescue NoMethodError => error
+      raise Py::TypeError, error.to_s
     end
   end
 
@@ -4743,6 +5033,8 @@ module Py
       raise Py::ValueError, error.to_s
     rescue RangeError => error
       raise Py::OverflowError, error.to_s
+    rescue NoMethodError => error
+      raise Py::TypeError, error.to_s
     end
   end
 
@@ -4778,7 +5070,25 @@ module Py
       key = args[0]
       return object.delete(key) if object.key?(key)
       return kwargs["default"] if kwargs.key?("default")
-      raise Py::KeyError, Py.repr(key)
+      raise Py::KeyError.new(key)
+    end
+    if object == Integer && name == "from_bytes"
+      data = args[0]
+      order = args.length > 1 ? args[1] : "big"
+      signed = args.length > 2 ? args[2] : false
+      return Integer.from_bytes(data, order, signed)
+    end
+    if object.is_a?(Integer) && name == "to_bytes"
+      length = args[0]
+      order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
+      signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
+      return call_method(object, name, length, order, signed)
+    end
+    if object == Integer && name == "from_bytes"
+      data = args[0]
+      order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
+      signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
+      return Integer.from_bytes(data, order, signed)
     end
     if object.is_a?(String) && name == "format"
       return format_string(object, args, kwargs)
@@ -4788,17 +5098,45 @@ module Py
   end
 
   def self.call_method(object, name, *args)
+    mapped = {
+      "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
+      "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
+      "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
+      "__exit__" => "__exit__"
+    }[name]
+    name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
     end
-    if object.is_a?(Integer) && name == "to_bytes"
-      length = args[0]
+    if object == Integer && name == "from_bytes"
+      data = args[0]
       order = args.length > 1 ? args[1] : "big"
       signed = args.length > 2 ? args[2] : false
-      if !signed && object < 0
-        raise Py::OverflowError, "can't convert negative int to unsigned"
+      return Integer.from_bytes(data, order, signed)
+    end
+    if object.is_a?(Integer) && name == "to_bytes"
+      length = args.empty? ? nil : args[0]
+      if length.nil?
+        length = 1
+        while object >= (1 << (8 * length)) || object < -(1 << (8 * length - 1))
+          length += 1
+        end
       end
-      return Py.int_to_binary(object, length, order == "big")
+      order = args.length > 1 ? args[1] : "big"
+      signed = args.length > 2 ? args[2] : false
+      raise Py::ValueError, "length argument must be non-negative" if length < 0
+      if signed
+        minimum = -(1 << (8 * length - 1))
+        maximum = (1 << (8 * length - 1)) - 1
+      else
+        raise Py::OverflowError, "can't convert negative int to unsigned" if object < 0
+        minimum = 0
+        maximum = length == 0 ? 0 : (1 << (8 * length)) - 1
+      end
+      if object < minimum || object > maximum
+        raise Py::OverflowError, "int too big to convert"
+      end
+      return Py::Bytes.new(Py.int_to_binary(object, length, order == "big"))
     end
     if object.is_a?(Py::Bytes)
       return bytes_method(object, name, args)
@@ -4819,6 +5157,8 @@ module Py
       raise Py::ValueError, error.to_s
     rescue RangeError => error
       raise Py::OverflowError, error.to_s
+    rescue NoMethodError => error
+      raise Py::TypeError, error.to_s
     end
   end
 
@@ -5466,11 +5806,13 @@ module Py
         spec = expand_format_spec(spec, args, kwargs, auto)
         if conversion == "r"
           text = repr(value)
-          text = text[0, spec.to_i] if spec.length > 0 && spec_digit?(spec[0, 1])
+          text = format_value(text, spec) unless spec == ""
         elsif conversion == "a"
           text = ascii(value)
+          text = format_value(text, spec) unless spec == ""
         elsif conversion == "s"
           text = str(value)
+          text = format_value(text, spec) unless spec == ""
         else
           text = format_value(value, spec)
         end
@@ -5514,7 +5856,7 @@ module Py
       value << args[0]
       nil
     when "extend"
-      value.concat(args[0])
+      value.concat(to_array(args[0]))
       nil
     when "insert"
       position = args[0]
@@ -5590,12 +5932,31 @@ module Py
     when "items"
       value.items
     when "update"
-      args[0].each { |key| value[key] = args[0][key] } if args[0].is_a?(Py::Dict)
-      args[0].each { |key, item| value[key] = item } if args[0].is_a?(Hash)
+      if args[0].is_a?(Py::Dict)
+        args[0].each { |key| value[key] = args[0][key] }
+      elsif args[0].is_a?(Hash)
+        args[0].each { |key, item| value[key] = item }
+      else
+        to_array(args[0]).each do |entry|
+          pair = entry.to_a
+          value[pair[0]] = pair[1]
+        end
+      end
       nil
+    when "popitem"
+      value.popitem
+    when "setdefault"
+      key = args[0]
+      default = args.length > 1 ? args[1] : nil
+      value.setdefault(key, default)
+    when "fromkeys"
+      Py::Dict.fromkeys(args[0], args.length > 1 ? args[1] : nil)
     when "pop"
       key = args[0]
-      raise Py::KeyError, repr(key) unless value.key?(key)
+      unless value.key?(key)
+        return args[1] if args.length > 1
+        raise Py::KeyError, repr(key)
+      end
       item = value[key]
       value.delete(key)
       item
@@ -5699,13 +6060,26 @@ module Py
   end
 
   def self.round(value, ndigits = nil)
+    value = (value ? 1 : 0) if value == true || value == false
     if ndigits.nil?
       return value if value.is_a?(Integer)
       raise Py::ValueError, "cannot convert float NaN to integer" if value.is_a?(Float) && value.nan?
       raise Py::OverflowError, "cannot convert float infinity to integer" if value.is_a?(Float) && value.infinite?
       return round_to_integer(value)
     end
-    return value if value.is_a?(Integer)
+    if value.is_a?(Integer)
+      ndigits = 0 if ndigits == false
+      ndigits = 1 if ndigits == true
+      return value if ndigits >= 0
+      scale = 10 ** (-ndigits)
+      quotient = value / scale
+      remainder = value % scale
+      twice = remainder * 2
+      if twice > scale || (twice == scale && quotient % 2 != 0)
+        quotient += 1
+      end
+      return quotient * scale
+    end
     if value.is_a?(Float)
       return value if value.nan? || value.infinite?
     end
@@ -5724,7 +6098,25 @@ module Py
   end
 
   def self.ord(value)
-    value.ord
+    raise Py::TypeError, "ord() expected a character" unless value.is_a?(String)
+    raise Py::TypeError, "ord() expected a character, but string of length " + char_length(value).to_s + " found" if char_length(value) != 1
+    char = utf8_chars(value)[0]
+    bytes = []
+    index = 0
+    while index < char.bytesize
+      bytes << char.getbyte(index)
+      index += 1
+    end
+    first = bytes[0]
+    if first < 0x80
+      first
+    elsif first < 0xe0
+      ((first & 0x1f) << 6) | (bytes[1] & 0x3f)
+    elsif first < 0xf0
+      ((first & 0x0f) << 12) | ((bytes[1] & 0x3f) << 6) | (bytes[2] & 0x3f)
+    else
+      ((first & 0x07) << 18) | ((bytes[1] & 0x3f) << 12) | ((bytes[2] & 0x3f) << 6) | (bytes[3] & 0x3f)
+    end
   end
 
   def self.hex(value)
@@ -5747,6 +6139,29 @@ module Py
 
   def self.callable(value)
     value.is_a?(Class) || value.respond_to?(:call)
+  end
+
+  def self.exception_match(exception, klass)
+    return false if klass.nil?
+    if klass.is_a?(Array) || klass.is_a?(Py::Tuple)
+      return klass.to_a.any? { |item| exception_match(exception, item) }
+    end
+    if klass.is_a?(Class)
+      return true if exception.is_a?(klass)
+      if klass == Py::Exception || klass == Py::BaseException
+        return exception.is_a?(StandardError)
+      end
+      if klass == Py::TypeError && (exception.is_a?(ArgumentError) || exception.is_a?(::TypeError))
+        return true
+      end
+      if klass == Py::AttributeError && exception.is_a?(NoMethodError)
+        return true
+      end
+      if klass == Py::NameError && exception.is_a?(::NameError)
+        return true
+      end
+    end
+    false
   end
 
   def self.isinstance(value, classes)
@@ -5814,7 +6229,17 @@ module Py
     value.object_id
   end
 
-  def self.type(value)
+  def self.type(*args)
+    raise Py::TypeError, "type() takes 1 or 3 arguments" if args.length != 1 && args.length != 3
+    if args.length == 3
+      raise Py::TypeError, "type() argument 2 must be a tuple" unless args[1].is_a?(Py::Tuple) || args[1].is_a?(Array)
+      raise Py::TypeError, "type() argument 3 must be a dict" unless args[2].is_a?(Py::Dict)
+      args[1].to_a.each do |base|
+        raise Py::TypeError, "bases must be types" unless base.is_a?(Class)
+      end
+    end
+    value = args[0]
+    return Py::TypeMeta if value.is_a?(Class)
     return Py::Bool if value == true || value == false
     value.class
   end
@@ -5882,5 +6307,13 @@ module Py
       result << item if keep
     end
     result.each
+  end
+end
+
+class Integer
+  def self.from_bytes(data, byteorder = "big", signed = false)
+    raw = Py.binary_string(data)
+    big = byteorder == "big"
+    Py.int_from_binary(raw, 0, raw.length, big, signed)
   end
 end

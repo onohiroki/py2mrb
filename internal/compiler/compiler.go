@@ -8,6 +8,7 @@ import (
 	"math/big"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ludo-technologies/grove/python/ast"
 	"github.com/ludo-technologies/grove/python/token"
@@ -278,7 +279,8 @@ var builtins = map[string]bool{
 	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
 	"enumerate": true, "filter": true, "float": true, "format": true,
 	"bytes": true, "bytearray": true, "frozenset": true, "memoryview": true,
-	"delattr": true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
+	"Ellipsis": true,
+	"delattr":  true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
 	"input": true, "int": true, "isinstance": true, "issubclass": true,
 	"iter": true, "len": true, "list": true, "map": true, "max": true,
 	"min": true, "next": true, "object": true, "oct": true, "open": true,
@@ -428,8 +430,24 @@ func (c *Compiler) compileBigInt(s *scope, dst int, value *big.Int) {
 }
 
 func (c *Compiler) compileStringLiteral(s *scope, dst int, value string) {
+	value = normalizeStringBytes(value)
 	index := s.irep.PoolIndex(bytecode.StringEntry(value))
 	s.emit(bytecode.OpSTRING, uint32(dst), uint32(index))
+}
+
+func normalizeStringBytes(value string) string {
+	var out []byte
+	for index := 0; index < len(value); {
+		r, size := utf8.DecodeRuneInString(value[index:])
+		if r == utf8.RuneError && size == 1 {
+			out = utf8.AppendRune(out, rune(value[index]))
+			index++
+			continue
+		}
+		out = append(out, value[index:index+size]...)
+		index += size
+	}
+	return string(out)
 }
 
 func pyBinMethod(op ast.Operator) string {
@@ -458,6 +476,8 @@ func pyBinMethod(op ast.Operator) string {
 		return "bitxor"
 	case ast.BitAnd:
 		return "bitand"
+	case ast.MatMult:
+		return "matmul"
 	}
 	return ""
 }
