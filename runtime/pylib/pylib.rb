@@ -8526,6 +8526,7 @@ class ReMatchObject
 
   def initialize(string, pattern, captures)
     @string = string
+    @chars = Py.utf8_chars(string)
     @pattern = pattern
     @captures = captures
   end
@@ -8537,7 +8538,7 @@ class ReMatchObject
     end
     item = @captures[index]
     return nil if item.nil?
-    @string[item[0], item[1] - item[0]]
+    @chars[item[0], item[1] - item[0]].join
   end
 
   def groups
@@ -8616,7 +8617,7 @@ class RePatternObject
     string = Py.str(text)
     matcher = Matcher.new(@pattern, @root, string, @flags)
     start = pos
-    while start <= string.length
+    while start <= matcher.length
       states = matcher.match_at(start)
       return ReMatchObject.new(string, self, states[0][1]) unless states.empty?
       start += 1
@@ -8628,7 +8629,7 @@ class RePatternObject
     string = Py.str(text)
     matcher = Matcher.new(@pattern, @root, string, @flags)
     states = matcher.match_at(pos)
-    states.each { |state| return ReMatchObject.new(string, self, state[1]) if state[0] == string.length }
+    states.each { |state| return ReMatchObject.new(string, self, state[1]) if state[0] == Py.char_length(string) }
     nil
   end
 
@@ -8637,9 +8638,9 @@ class RePatternObject
     matcher = Matcher.new(@pattern, @root, string, @flags)
     result = []
     start = pos
-    while start <= string.length
+    while start <= matcher.length
       found = false
-      while start <= string.length
+      while start <= matcher.length
         states = matcher.match_at(start)
         if !states.empty?
           state = states[0]
@@ -8722,8 +8723,14 @@ class Matcher
     @pattern = pattern
     @root = root
     @string = string
+    @chars = Py.utf8_chars(string)
+    @length = @chars.length
     @flags = flags
     @ignore_case = (flags & 2) != 0
+  end
+
+  def length
+    @length
   end
 
   def match_at(start)
@@ -8774,24 +8781,24 @@ class Matcher
       node.children.each { |child| results.concat(match_node(child, pos, captures)) }
       results
     when :literal
-      return [] if pos >= @string.length
-      value = @string[pos, 1]
+      return [] if pos >= @length
+      value = @chars[pos]
       equal = @ignore_case ? value.downcase == node.value.downcase : value == node.value
       equal ? [[pos + 1, captures]] : []
     when :dot
-      return [] if pos >= @string.length || @string[pos, 1] == "\n"
+      return [] if pos >= @length || @chars[pos] == "\n"
       [[pos + 1, captures]]
     when :start
       pos == 0 ? [[pos, captures]] : []
     when :end
-      (pos == @string.length || (pos == @string.length - 1 && @string[pos, 1] == "\n")) ? [[pos, captures]] : []
+      (pos == @length || (pos == @length - 1 && @chars[pos] == "\n")) ? [[pos, captures]] : []
     when :boundary
-      before = pos > 0 && word_char(@string[pos - 1, 1])
-      after = pos < @string.length && word_char(@string[pos, 1])
+      before = pos > 0 && word_char(@chars[pos - 1])
+      after = pos < @length && word_char(@chars[pos])
       before != after ? [[pos, captures]] : []
     when :charclass
-      return [] if pos >= @string.length
-      char = @string[pos, 1]
+      return [] if pos >= @length
+      char = @chars[pos]
       negated = node.value[0]
       ranges = node.value[1]
       chars = node.value[2]
@@ -8817,8 +8824,8 @@ class Matcher
       inside = !inside if negated
       return inside ? [[pos + 1, captures]] : []
     when :class
-      return [] if pos >= @string.length
-      char = @string[pos, 1]
+      return [] if pos >= @length
+      char = @chars[pos]
       node.value.each do |item|
         if item.is_a?(Array) && item.length == 3
           negated = item[0]
@@ -8930,7 +8937,7 @@ class Matcher
   def word_char(char)
     code = char.ord
     (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) || char == "_"
+      (code >= 97 && code <= 122) || char == "_" || code >= 128
   end
 
   def space_char(char)

@@ -276,8 +276,8 @@ Rules:
 - `re` provides a pure-Ruby subset: literals, classes, anchors, groups,
   named groups, lookahead/lookbehind assertions, alternation,
   `*`/`+`/`?`/`{m,n}`, `match`, `search`, `fullmatch`, `findall`, `finditer`,
-  `sub`, and `split`. Character classes are ASCII-oriented; advanced Unicode
-  properties remain deferred.
+  `sub`, and `split`. Matching positions and `\w`/`\s` cover common Unicode
+  characters; advanced Unicode properties and case folding remain deferred.
 - t-strings (PEP 750) are Python 3.14-only and rejected by the v0.1 grammar
   target.
 
