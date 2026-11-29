@@ -56,7 +56,7 @@ applications. The profile is deliberately closed-world:
 
 - the broad expression and statement grammar of Python 3.13
 - functions, closures, classes, exceptions, comprehensions, generators,
-  decorators, context managers, and (after v0.1) pattern matching
+  decorators, context managers, and basic pattern matching
 - a small standard-module set, with file and standard I/O mediated by
   `go-mrbvm`'s capability policy
 

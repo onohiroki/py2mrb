@@ -320,13 +320,18 @@ make cpython-parse
 with Python 3.13 selected by `actions/setup-python`. The tarball is cached by
 the runner if a cache step is added; otherwise it costs a 28 MB download.
 
-As milestones land, CI adds:
+A third job builds mruby 4.0.0, installs `gomrbc` and `gomruby`, builds
+`pylib.mrb`, and runs the corpus on both VMs:
 
-- a sibling checkout of `go-mrbvm` for integration and differential tests;
-- mruby 4.0.0 built from the tag with bigint enabled;
-- `pycompat -corpus` on `go-mrbvm`;
-- `pycompat -corpus -reference` on mruby 4.0.0, excluding marked cases;
+```sh
+make pylib
+make corpus MRUBY=mruby
+```
+
+Future CI additions:
+
 - the Tier B syntax corpus;
+- `pycompat` differential runs with `-update` disabled;
 - a nightly fuzz and soak job.
 
 ## Performance
