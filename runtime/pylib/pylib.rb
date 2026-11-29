@@ -1154,8 +1154,10 @@ module Py
     end
 
     def self.isclose(a, b, rel_tol = 1e-09, abs_tol = 0.0)
+      raise Py::ValueError, "tolerances must be non-negative" if rel_tol < 0 || abs_tol < 0
       return false if isnan(a) || isnan(b)
-      return true if isinf(a) || isinf(b)
+      return true if a == b
+      return false if isinf(a) || isinf(b)
       diff = (a - b).abs
       diff <= abs_tol || diff <= [a.abs, b.abs].max * rel_tol
     end
@@ -5144,6 +5146,11 @@ module Py
 
   def self.call_method_kw(object, name, args, kwargs)
     if object.is_a?(Array) && name == "sort"
+      kwargs.keys.each do |key|
+        unless key == "key" || key == "reverse"
+          raise Py::TypeError, "sort() got an unexpected keyword argument '" + key.to_s + "'"
+        end
+      end
       reverse = kwargs.key?("reverse") ? truthy(kwargs["reverse"]) : false
       if kwargs.key?("key")
         key = kwargs["key"]
@@ -5198,6 +5205,12 @@ module Py
       return format_string(object, args, kwargs)
     end
     return call_method(object, name, *args) if kwargs.length == 0
+    if object.is_a?(String) || object.is_a?(Array) || object.is_a?(Py::Dict) ||
+       object.is_a?(Py::Tuple) || object.is_a?(Py::Set) ||
+       object.is_a?(Py::Bytes) || object.is_a?(Py::MemoryView) ||
+       object.is_a?(Py::Deque) || object.is_a?(Py::Range)
+      raise Py::TypeError, "unexpected keyword argument"
+    end
     object.send(name, *args)
   end
 
@@ -5988,12 +6001,15 @@ module Py
   def self.list_method(value, name, args)
     case name
     when "append"
+      raise Py::TypeError, "append() takes exactly one argument" unless args.length == 1
       value << args[0]
       nil
     when "extend"
+      raise Py::TypeError, "extend() takes exactly one argument" unless args.length == 1
       value.concat(to_array(args[0]))
       nil
     when "insert"
+      raise Py::TypeError, "insert() takes exactly two arguments" unless args.length == 2
       position = args[0]
       position += value.length if position < 0
       position = 0 if position < 0
@@ -6001,13 +6017,16 @@ module Py
       value.insert(position, args[1])
       nil
     when "pop"
+      raise Py::TypeError, "pop() takes at most one argument" if args.length > 1
       index = args.empty? ? value.length - 1 : args[0]
       raise Py::IndexError, "pop index out of range" if value.empty?
       value.delete_at(index)
     when "remove"
+      raise Py::TypeError, "remove() takes exactly one argument" unless args.length == 1
       value.delete(args[0])
       nil
     when "index"
+      raise Py::TypeError, "index() takes 1 to 3 arguments" if args.empty? || args.length > 3
       needle = args[0]
       start = args.length > 1 ? args[1] : 0
       stop = args.length > 2 ? args[2] : value.length
@@ -6031,11 +6050,14 @@ module Py
       raise Py::ValueError, "value is not in list" if index.nil?
       index
     when "count"
+      raise Py::TypeError, "count() takes exactly one argument" unless args.length == 1
       value.count(args[0])
     when "reverse"
+      raise Py::TypeError, "reverse() takes no arguments" unless args.empty?
       value.reverse!
       nil
     when "sort"
+      raise Py::TypeError, "sort() takes no positional arguments" unless args.empty?
       begin
         value.sort! { |a, b| Py.compare(a, b) }
       rescue Py::Exception => error
@@ -6045,9 +6067,11 @@ module Py
       end
       nil
     when "clear"
+      raise Py::TypeError, "clear() takes no arguments" unless args.empty?
       value.clear
       nil
     when "copy"
+      raise Py::TypeError, "copy() takes no arguments" unless args.empty?
       value.dup
     else
       value.send(name, *args)
@@ -6777,6 +6801,178 @@ module Py
       errorcode.each { |code| out[errorcode[code]] = code }
       out
     end
+  end
+end
+
+module PyCall
+  class Kwargs
+    attr_reader :pairs
+
+    def initialize(pairs)
+      @pairs = pairs
+    end
+  end
+
+  class Missing
+    def to_s; "<missing>"; end
+    def inspect; to_s; end
+  end
+
+  MISSING = Missing.new
+
+  def self.split_names(text)
+    return [] if text.nil? || text == ""
+    text.split("\x00")
+  end
+
+  def self.bind(rest, positional_names, keyword_names, has_varargs, has_kwargs)
+    values = rest.dup
+    pairs = nil
+    if !values.empty? && values[values.length - 1].is_a?(Kwargs)
+      pairs = values.pop.pairs
+    end
+    if pairs.nil?
+      pairs = Py::Dict.new
+    end
+    result = []
+    index = 0
+    split_names(positional_names).each do |name|
+      if index < values.length
+        if pairs.key?(name)
+          raise Py::TypeError, "got multiple values for argument '" + name + "'"
+        end
+        result << values[index]
+        index += 1
+      elsif pairs.key?(name)
+        result << pairs[name]
+        pairs.delete(name)
+      else
+        result << MISSING
+      end
+    end
+    if !has_varargs && index < values.length
+      raise Py::TypeError, "too many positional arguments"
+    end
+    split_names(keyword_names).each do |name|
+      if pairs.key?(name)
+        result << pairs[name]
+        pairs.delete(name)
+      else
+        result << MISSING
+      end
+    end
+    if has_varargs
+      result << Py.tuple(values[index, values.length - index])
+    else
+      result << nil
+    end
+    if has_kwargs
+      result << pairs
+    else
+      unless pairs.length == 0
+        name = pairs.keys[0]
+        raise Py::TypeError, "got an unexpected keyword argument '" + name.to_s + "'"
+      end
+      result << nil
+    end
+    Py.tuple(result)
+  end
+
+  def self.missing?(value)
+    value.equal?(MISSING)
+  end
+
+  def self.missing_arg(name)
+    raise Py::TypeError, "missing required argument: '" + name.to_s + "'"
+  end
+
+  def self.set_kw(pairs, name, value)
+    unless name.is_a?(String) && !name.is_a?(Py::Bytes)
+      raise Py::TypeError, "keywords must be strings"
+    end
+    if pairs.key?(name)
+      raise Py::TypeError, "got multiple values for keyword argument '" + name + "'"
+    end
+    pairs[name] = value
+    nil
+  end
+
+  def self.merge_kwargs(pairs, mapping)
+    keys = nil
+    if mapping.is_a?(Py::Dict)
+      keys = mapping.keys
+    elsif mapping.respond_to?(:keys)
+      keys = mapping.keys
+    else
+      raise Py::TypeError, "argument after ** must be a mapping"
+    end
+    keys.each do |key|
+      set_kw(pairs, Py.str(key), mapping[key])
+    end
+    nil
+  end
+
+  def self.native_call(callable, args, kwargs)
+    params = callable.parameters
+    positional = args.dup
+    used = []
+    if positional.length < params.length
+      params[positional.length, params.length - positional.length].each do |param|
+        kind = param[0]
+        name = param[1]
+        if kind == :rest
+          break
+        end
+        if kwargs.key?(name.to_s)
+          positional << kwargs[name.to_s]
+          used << name.to_s
+        elsif kind == :req
+          raise Py::TypeError, "missing required argument: '" + name.to_s + "'"
+        else
+          break
+        end
+      end
+    end
+    kwargs.keys.each do |name|
+      unless used.include?(name)
+        raise Py::TypeError, "got an unexpected keyword argument '" + name.to_s + "'"
+      end
+    end
+    callable.call(*positional)
+  end
+
+  def self.call(callable, args, kwargs)
+    if kwargs.length == 0
+      return callable.new(*args) if callable.is_a?(Class)
+      return Py.call(callable, args) if callable.is_a?(Method)
+      return callable.call(*args)
+    end
+    if callable.is_a?(Class)
+      return callable.new(*(args + [Kwargs.new(kwargs)]))
+    end
+    if callable.is_a?(Method)
+      receiver = callable.receiver
+      name = callable.name.to_s
+      if receiver.equal?(Py)
+        return Py.call_builtin(name, args, kwargs)
+      end
+      if receiver.is_a?(Module)
+        if receiver.equal?(Py::Math) && name == "isclose"
+          rel = kwargs.key?("rel_tol") ? kwargs["rel_tol"] : 1e-09
+          abs = kwargs.key?("abs_tol") ? kwargs["abs_tol"] : 0.0
+          return Py::Math.isclose(args[0], args[1], rel, abs)
+        end
+        return native_call(callable, args, kwargs)
+      end
+      if receiver.is_a?(String) || receiver.is_a?(Array) ||
+         receiver.is_a?(Py::Dict) || receiver.is_a?(Py::Tuple) ||
+         receiver.is_a?(Py::Set) || receiver.is_a?(Py::Bytes) ||
+         receiver.is_a?(Py::MemoryView) || receiver.is_a?(Py::Deque) ||
+         receiver.is_a?(Py::Range)
+        return Py.call_method_kw(receiver, name, args, kwargs)
+      end
+    end
+    callable.call(*(args + [Kwargs.new(kwargs)]))
   end
 end
 

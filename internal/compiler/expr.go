@@ -356,50 +356,7 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 		}
 	}
 	if hasKeywords || hasStarred {
-		if name, ok := e.Func.(*ast.Name); ok {
-			_, isLocal := s.locals[name.Id]
-			if !isLocal && !s.info.globals[name.Id] && c.isBuiltin(name.Id) {
-				c.compileBuiltinKwCall(s, name.Id, e.Args, e.Keywords, dst)
-				return
-			}
-			if !isLocal && !hasStarred {
-				if sig := s.info.sigs[name.Id]; sig != nil && sig.simple {
-					c.compileUserKwCall(s, name.Id, sig, e.Args, e.Keywords, dst)
-					return
-				}
-			}
-		}
-		if attr, ok := e.Func.(*ast.Attribute); ok && hasKeywords && !hasStarred {
-			c.compileMethodKwCall(s, attr, e.Args, e.Keywords, dst)
-			return
-		}
-		if hasKeywords {
-			c.failNode(e, "keyword arguments are only supported for statically known functions, methods, and builtins")
-		} else {
-			switch fn := e.Func.(type) {
-			case *ast.Name:
-				_, isLocal := s.locals[fn.Id]
-				if !isLocal && s.info.funcs[fn.Id] {
-					arr := c.buildArgsArray(s, e.Args)
-					base := s.alloc(2)
-					s.emitMove(base+1, arr)
-					s.emit(bytecode.OpSSEND, uint32(base), s.sym(s.funcName(fn.Id)), 15)
-					s.emitMove(dst, base)
-					return
-				}
-				callee := s.alloc(1)
-				c.compileExpr(s, fn, callee)
-				arr := c.buildArgsArray(s, e.Args)
-				c.emitPyCall(s, "call_star", []int{callee, arr}, dst)
-				return
-			default:
-				callee := s.alloc(1)
-				c.compileExpr(s, e.Func, callee)
-				arr := c.buildArgsArray(s, e.Args)
-				c.emitPyCall(s, "call_star", []int{callee, arr}, dst)
-				return
-			}
-		}
+		c.compileKeywordCall(s, e.Func, e.Args, e.Keywords, dst)
 		return
 	}
 
@@ -525,24 +482,74 @@ func (c *Compiler) compileMethodKwCall(s *scope, fn *ast.Attribute, args []ast.E
 }
 
 func (c *Compiler) buildKwargsDict(s *scope, keywords []*ast.Keyword) int {
-	kwDict := s.alloc(1)
-	if len(keywords) == 0 {
-		s.emit(bytecode.OpHASH, uint32(kwDict), 0)
-		c.emitPyCall(s, "dict", []int{kwDict}, kwDict)
-		return kwDict
-	}
-	base := s.alloc(2 * len(keywords))
-	for i, kw := range keywords {
+	pairs := s.alloc(1)
+	c.emitPyCall(s, "dict", []int{}, pairs)
+	for _, kw := range keywords {
+		value := s.alloc(1)
+		c.compileExpr(s, kw.Value, value)
+		out := s.alloc(1)
 		if kw.Arg == "" {
-			c.failNode(kw, "**kwargs in calls is not implemented yet")
-			return kwDict
+			c.emitModuleCall(s, "PyCall", "merge_kwargs", []int{pairs, value}, out)
+			continue
 		}
-		c.compileStringLiteral(s, base+2*i, kw.Arg)
-		c.compileExpr(s, kw.Value, base+2*i+1)
+		name := s.alloc(1)
+		c.compileStringLiteral(s, name, kw.Arg)
+		c.emitModuleCall(s, "PyCall", "set_kw", []int{pairs, name, value}, out)
 	}
-	s.emit(bytecode.OpHASH, uint32(base), uint32(len(keywords)))
-	c.emitPyCall(s, "dict", []int{base}, kwDict)
-	return kwDict
+	return pairs
+}
+
+func (c *Compiler) compileKeywordCall(s *scope, fn ast.Expr, args []ast.Expr, keywords []*ast.Keyword, dst int) {
+	if name, ok := fn.(*ast.Name); ok {
+		_, isLocal := s.locals[name.Id]
+		if !isLocal && !s.info.globals[name.Id] && c.isBuiltin(name.Id) {
+			argArray := c.buildArgsArray(s, args)
+			kwDict := c.buildKwargsDict(s, keywords)
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, name.Id)
+			c.emitPyCall(s, "call_builtin", []int{nameReg, argArray, kwDict}, dst)
+			return
+		}
+	}
+
+	callee := s.alloc(1)
+	switch f := fn.(type) {
+	case *ast.Name:
+		_, isLocal := s.locals[f.Id]
+		if !isLocal && !s.info.globals[f.Id] && s.info.funcs[f.Id] {
+			selfReg := s.alloc(1)
+			s.emit(bytecode.OpLOADSELF, uint32(selfReg))
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, s.funcName(f.Id))
+			c.emitPyCall(s, "getmethod", []int{selfReg, nameReg}, callee)
+		} else {
+			c.compileExpr(s, fn, callee)
+		}
+	case *ast.Attribute:
+		if name, ok := f.Value.(*ast.Name); ok {
+			if target, ok := s.aliasTarget(name.Id); ok {
+				c.compileModuleAttr(s, target, f.Attr, callee)
+			} else {
+				receiver := s.alloc(1)
+				c.compileExpr(s, f.Value, receiver)
+				nameReg := s.alloc(1)
+				c.compileStringLiteral(s, nameReg, rubyName(f.Attr))
+				c.emitPyCall(s, "getattr", []int{receiver, nameReg}, callee)
+			}
+		} else {
+			receiver := s.alloc(1)
+			c.compileExpr(s, f.Value, receiver)
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, rubyName(f.Attr))
+			c.emitPyCall(s, "getattr", []int{receiver, nameReg}, callee)
+		}
+	default:
+		c.compileExpr(s, fn, callee)
+	}
+
+	argArray := c.buildArgsArray(s, args)
+	kwDict := c.buildKwargsDict(s, keywords)
+	c.emitModuleCall(s, "PyCall", "call", []int{callee, argArray, kwDict}, dst)
 }
 
 func (c *Compiler) isSuperCall(e ast.Expr) bool {

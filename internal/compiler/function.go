@@ -4,6 +4,7 @@ import (
 	"github.com/ludo-technologies/grove/python/ast"
 	"github.com/onohiroki/go-mrbc/bytecode"
 	"reflect"
+	"strings"
 )
 
 func (s *scope) isSelfExpr(e ast.Expr) bool {
@@ -94,12 +95,14 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass bool) *bytecode.Irep {
 	args := def.Args
 	var restParam *ast.Arg
+	var kwOnly []*ast.Arg
+	var kwDefaults []ast.Expr
+	var kwArg *ast.Arg
 	if args != nil {
-		if args.KwArg != nil || len(args.KwOnlyArgs) > 0 {
-			c.failNode(def, "keyword-only and **kwargs parameters are not implemented yet")
-			return nil
-		}
 		restParam = args.VarArg
+		kwOnly = args.KwOnlyArgs
+		kwDefaults = args.KwDefaults
+		kwArg = args.KwArg
 	}
 	params, defaults := functionParams(args)
 	if len(defaults) > len(params) {
@@ -120,33 +123,42 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	}
 	s.selfName = selfName
 
-	paramNames := make(map[string]bool, len(params)+1)
-	next := 1
-	for _, param := range params {
+	paramNames := make(map[string]bool, len(params)+len(kwOnly)+3)
+	restSlot := 1
+	next := 2
+	defineParam := func(param *ast.Arg) bool {
 		if paramNames[param.Arg] {
 			c.failNode(def, "duplicate parameter %q", param.Arg)
-			return nil
+			return false
 		}
 		paramNames[param.Arg] = true
 		if err := s.defineLocal(param.Arg, next); err != nil {
 			c.failNode(def, "%v", err)
+			return false
+		}
+		next++
+		return true
+	}
+	for _, param := range params {
+		if !defineParam(param) {
 			return nil
 		}
-		next++
 	}
-	restSlot := -1
-	if restParam != nil {
-		restSlot = next
-		if restParam.Arg != "" {
-			if err := s.defineLocal(restParam.Arg, restSlot); err != nil {
-				c.failNode(def, "%v", err)
-				return nil
-			}
-			paramNames[restParam.Arg] = true
+	for _, param := range kwOnly {
+		if !defineParam(param) {
+			return nil
 		}
-		next++
 	}
-	// Methods and blocks reserve a hidden block register after the parameters.
+	if restParam != nil && restParam.Arg != "" {
+		if !defineParam(restParam) {
+			return nil
+		}
+	}
+	if kwArg != nil && kwArg.Arg != "" {
+		if !defineParam(kwArg) {
+			return nil
+		}
+	}
 	blockSlot := next
 	next++
 	s.nlocals = next
@@ -179,44 +191,77 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	}
 	_ = blockSlot
 
-	req := len(params) - len(defaults)
-	opt := len(defaults)
-	aspec := uint32(req)<<18 | uint32(opt)<<13
-	if restSlot >= 0 {
-		aspec |= 1 << 12
+	// Every function receives its positional arguments as a rest array and
+	// binds them here. This keeps calls with *args/**kwargs, keyword-only
+	// parameters, and dynamic targets on one calling convention.
+	s.emit(bytecode.OpENTER, uint32(1)<<12)
+	posNames := make([]string, len(params))
+	for i, param := range params {
+		posNames[i] = param.Arg
 	}
-	s.emit(bytecode.OpENTER, aspec)
+	kwNames := make([]string, len(kwOnly))
+	for i, param := range kwOnly {
+		kwNames[i] = param.Arg
+	}
+	posNameReg := s.alloc(1)
+	c.compileStringLiteral(s, posNameReg, strings.Join(posNames, "\x00"))
+	kwNameReg := s.alloc(1)
+	c.compileStringLiteral(s, kwNameReg, strings.Join(kwNames, "\x00"))
+	hasVar := s.alloc(1)
+	if restParam != nil {
+		s.emit(bytecode.OpLOADTRUE, uint32(hasVar))
+	} else {
+		s.emit(bytecode.OpLOADFALSE, uint32(hasVar))
+	}
+	hasKw := s.alloc(1)
+	if kwArg != nil {
+		s.emit(bytecode.OpLOADTRUE, uint32(hasKw))
+	} else {
+		s.emit(bytecode.OpLOADFALSE, uint32(hasKw))
+	}
+	bound := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "bind", []int{restSlot, posNameReg, kwNameReg, hasVar, hasKw}, bound)
 
-	if opt > 0 {
-		initLabels := make([]label, opt)
-		for i := range initLabels {
-			initLabels[i] = s.asm.newLabel()
-			s.asm.jmp(initLabels[i])
+	required := len(params) - len(defaults)
+	for i, param := range params {
+		var defaultExpr ast.Expr
+		if i >= required {
+			defaultExpr = defaults[i-required]
 		}
-		end := s.asm.newLabel()
-		s.asm.jmp(end)
-		for i, defExpr := range defaults {
-			param := params[req+i]
-			slot, ok := s.locals[param.Arg]
-			if !ok {
-				c.failNode(def, "unknown parameter %q", param.Arg)
-				return nil
-			}
-			s.asm.bind(initLabels[i])
-			dst := s.alloc(1)
-			c.compileExpr(s, defExpr, dst)
-			s.emitMove(slot, dst)
-		}
-		s.asm.bind(end)
+		c.compileBindValue(s, bound, i, s.locals[param.Arg], defaultExpr, param.Arg)
 	}
-	if restSlot >= 0 && restParam.Arg != "" {
-		reg := s.alloc(1)
-		c.emitPyCall(s, "tuple", []int{restSlot}, reg)
-		s.emitMove(restSlot, reg)
+	for i, param := range kwOnly {
+		var defaultExpr ast.Expr
+		if i < len(kwDefaults) {
+			defaultExpr = kwDefaults[i]
+		}
+		c.compileBindValue(s, bound, len(params)+i, s.locals[param.Arg], defaultExpr, param.Arg)
+	}
+	baseIndex := len(params) + len(kwOnly)
+	if restParam != nil && restParam.Arg != "" {
+		value := s.alloc(1)
+		index := s.alloc(1)
+		c.compileInteger(s, index, int64(baseIndex))
+		c.emitPyCall(s, "getitem", []int{bound, index}, value)
+		s.emitMove(s.locals[restParam.Arg], value)
+	}
+	if kwArg != nil && kwArg.Arg != "" {
+		value := s.alloc(1)
+		index := s.alloc(1)
+		c.compileInteger(s, index, int64(baseIndex+1))
+		c.emitPyCall(s, "getitem", []int{bound, index}, value)
+		s.emitMove(s.locals[kwArg.Arg], value)
 	}
 
 	if containsYield(def.Body) {
-		blockIrep := c.compileGeneratorBlock(s, def, params, restParam)
+		copyParams := append(append([]*ast.Arg{}, params...), kwOnly...)
+		if restParam != nil {
+			copyParams = append(copyParams, restParam)
+		}
+		if kwArg != nil {
+			copyParams = append(copyParams, kwArg)
+		}
+		blockIrep := c.compileGeneratorBlock(s, def, copyParams)
 		if blockIrep == nil {
 			return nil
 		}
@@ -246,7 +291,33 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	return s.irep
 }
 
-func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, params []*ast.Arg, restParam *ast.Arg) *bytecode.Irep {
+func (c *Compiler) compileBindValue(s *scope, bound, index, slot int, defaultExpr ast.Expr, name string) {
+	value := s.alloc(1)
+	idx := s.alloc(1)
+	c.compileInteger(s, idx, int64(index))
+	c.emitPyCall(s, "getitem", []int{bound, idx}, value)
+	missing := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "missing?", []int{value}, missing)
+	missingLabel := s.asm.newLabel()
+	doneLabel := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPIF, missing, missingLabel)
+	s.emitMove(slot, value)
+	s.asm.jmp(doneLabel)
+	s.asm.bind(missingLabel)
+	if defaultExpr != nil {
+		tmp := s.alloc(1)
+		c.compileExpr(s, defaultExpr, tmp)
+		s.emitMove(slot, tmp)
+	} else {
+		nameReg := s.alloc(1)
+		c.compileStringLiteral(s, nameReg, name)
+		out := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "missing_arg", []int{nameReg}, out)
+	}
+	s.asm.bind(doneLabel)
+}
+
+func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, params []*ast.Arg) *bytecode.Irep {
 	b := c.newScope(parent, scopeMethod)
 	b.yieldSlot = 1
 	b.selfName = parent.selfName
@@ -292,7 +363,6 @@ func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, pa
 	for _, param := range params {
 		copyParam(param)
 	}
-	copyParam(restParam)
 	for _, name := range collectLocalNames(def.Body, paramNames, b.globalNames, b.nonlocalNames) {
 		if _, exists := b.locals[name]; exists {
 			continue

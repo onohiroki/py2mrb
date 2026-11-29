@@ -378,8 +378,13 @@ func (c *Compiler) loadPyModule(s *scope, dst int) {
 
 // emitPyCall calls Py.<method>(args...) and writes the result to dst.
 func (c *Compiler) emitPyCall(s *scope, method string, args []int, dst int) {
+	c.emitModuleCall(s, "Py", method, args, dst)
+}
+
+// emitModuleCall calls Module.method(args...) and writes the result to dst.
+func (c *Compiler) emitModuleCall(s *scope, module, method string, args []int, dst int) {
 	base := s.alloc(1 + len(args))
-	c.loadPyModule(s, base)
+	s.emit(bytecode.OpGETCONST, uint32(base), s.sym(module))
 	for i, arg := range args {
 		s.emitMove(base+1+i, arg)
 	}
