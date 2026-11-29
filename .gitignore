@@ -1,0 +1,7 @@
+/bin/
+*.mrb
+*.test
+/dist/
+.DS_Store
+__pycache__/
+.venv/

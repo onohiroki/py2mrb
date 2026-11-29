@@ -1,0 +1,547 @@
+# Python to mruby semantics
+
+This document is the normative specification for the **v0.1 subset** of
+py2mrb. It describes how Python constructs are represented, lowered, and
+executed on mruby 4.0.0. It is provisional until the corresponding milestone
+lands; each section names the milestone that adds test coverage.
+
+The reference for behavior is **CPython 3.12 or newer**. The reference for
+bytecode validity is **go-mrbvm** and **mruby 4.0.0**. The reference is not
+Ruby: where Python and Ruby disagree, this document and `runtime/pylib`
+define the Python behavior.
+
+Status notation: **M1**–**M5** are milestones from [roadmap.md](roadmap.md).
+Items marked *deferred* are rejected at compile time in v0.1.
+
+## 1. Compilation model
+
+### 1.1 Modules and globals
+
+A program is one entry module plus every project module it imports, resolved
+at compile time.
+
+- Each module has a generated Ruby module object, for example
+  `PyMod_helpers`.
+- Functions, classes, and imported names are stored as **constants** on the
+  module object when they are defined once and never rebound.
+- Module-level variables that can be rebound, and names declared `global` in a
+  function, live in a per-module `Py::Dict`.
+- Reading an unbound global raises `NameError` at the point of use.
+- The entry module's top-level statements run in the root irep. The value of
+  the last statement is discarded; the process exit status is 0 unless an
+  uncaught exception or `sys.exit(n)` occurs.
+
+Reserved names: `Py`, `PyMod_*`, and the hidden prefix `__py_*`. A program
+that defines a top-level name in this set is rejected.
+
+### 1.2 Functions and callables
+
+- A top-level function becomes a singleton method on its module object.
+- A nested function or `lambda` becomes a Ruby `Proc` that closes over the
+  enclosing function's locals.
+- A function value is a Ruby `Method` or `Proc`; both are accepted by
+  `Py.call`.
+- Python defaults are evaluated once, at definition time, and stored in a
+  hidden slot. The function prologue applies them; they are not re-evaluated
+  per call.
+- Positional-only (`/`), keyword-only (`*`), `*args`, and `**kwargs`
+  signatures are bound by the `Py.bind` helper according to Python rules.
+- Recursion uses the normal method or upvar binding; there is no special
+  recursion construct.
+- A function's `__name__`, `__doc__`, and other attributes are not exposed in
+  v0.1 unless stated otherwise.
+
+### 1.3 Classes and instances
+
+- A class becomes a Ruby class in its module namespace.
+- Methods become Ruby instance methods. The first parameter (conventionally
+  `self`) maps to `R0`.
+- Instance attributes collected by static analysis become instance variables
+  with generated accessors. Classes that use dynamic attributes
+  (`getattr`, `setattr`, `__dict__`) use a per-instance `Py::Dict` fallback.
+- Class-body assignments become class attributes stored on the class object.
+- `C(...)` compiles to `Py.construct(C, args, kwargs)`, which calls
+  `__init__` and verifies that it returns `None`.
+- Inheritance is single inheritance in v0.1. The base must be a class; if
+  several bases are given, only one may be a non-`object` class, otherwise
+  compilation fails with an "unsupported: multiple inheritance" error.
+- `super()` and `super().method(...)` call the parent implementation through
+  Ruby `super` or `Py.super_send`.
+
+## 2. Values
+
+| Python | mruby representation | Notes |
+| --- | --- | --- |
+| `None` | `nil` | `str(None)` is `"None"`; `None` is the only nil value |
+| `bool` | `true` / `false` | distinct from `nil`; `True == 1` |
+| `int` | Ruby `Integer` | arbitrary precision; requires bigint support |
+| `float` | Ruby `Float` | IEEE 754 double |
+| `str` | Ruby `String` | UTF-8; length and indexing count code points |
+| `list` | Ruby `Array` | mutable |
+| `tuple` | `Py::Tuple` | immutable wrapper; hashable |
+| `dict` | `Py::Dict` | Python key normalization; insertion ordered |
+| `set` | `Py::Set` | Python key normalization; iteration order unspecified |
+| `range` | `Py::Range` | `start`, `stop`, `step`; enumerable |
+| function | `Method` or `Proc` | see §1.2 |
+| bound method | `Py::BoundMethod` | `obj.method` as a value |
+| class | Ruby `Class` | `Py.construct` handles construction |
+| module | `Py::Module` | generated `PyMod_*` object |
+| iterator | `Enumerator` | `Py.iter` normalizes user iterators |
+| generator | `Enumerator` | body compiled as an enumerator block |
+| exception | `Py::BaseException` instance | see §12 |
+
+`bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`, and user-defined
+`__slots__` objects are deferred.
+
+## 3. Truthiness (M1)
+
+`Py.truthy(x)` implements Python truthiness:
+
+| Value | Truthy? |
+| --- | --- |
+| `None` | false |
+| `False` | false |
+| `0`, `0.0`, `-0.0` | false |
+| `""` | false |
+| `[]`, `()`, `{}`, `set()` | false |
+| `range(0)` | false |
+| user object | `__bool__()` if defined, else `len(x) != 0` if `__len__` is defined, else true |
+| everything else | true |
+
+`if`, `while`, `and`, `or`, `not`, `assert`, and comprehensions use this
+helper. A value that defines `__bool__` returning a non-bool is a runtime
+`TypeError`, as in Python.
+
+## 4. Equality, ordering, and hashing (M2)
+
+### 4.1 Equality
+
+`Py.eq(a, b)`:
+
+- `bool` is compared as an integer (`True == 1`, `False == 0`);
+- `int` and `float` compare numerically (`1 == 1.0`);
+- lists compare element-wise and require the other operand to be a list;
+- tuples compare element-wise and require a tuple;
+- a list never equals a tuple;
+- dicts and sets compare by contents using Python key equality;
+- user objects use `__eq__` when defined, otherwise identity;
+- otherwise the result is `false` (never a Ruby-specific coercion).
+
+`!=` is the negation. `is` uses object identity (`equal?`); `is not` negates.
+Interned constants (`None`, `True`, `False`) are compared statically. Identity
+of small integers and strings is implementation-defined in CPython and may
+differ here; programs must not rely on it.
+
+### 4.2 Ordering
+
+`Py.lt`, `Py.le`, `Py.gt`, `Py.ge`, and `Py.compare` implement:
+
+- numeric ordering across `bool`, `int`, and `float`;
+- string ordering by Unicode code point;
+- list and tuple lexicographic ordering;
+- set subset/superset for `<`, `<=`, `>`, `>=`;
+- user `__lt__` and friends, with reflected fallbacks;
+- `TypeError` for unsupported pairs.
+
+Chained comparisons (`a < b <= c`) evaluate each operand once and short
+circuit.
+
+### 4.3 Hashing and dict keys
+
+`Py.hash_key(x)` normalizes Python keys:
+
+- `True` → `1`, `False` → `0`;
+- a float with an integral value → the corresponding integer;
+- `None` → a dedicated key;
+- a tuple → a tuple of normalized elements;
+- a string → itself;
+- a user object → `__hash__` if defined, otherwise `TypeError` (mutable
+  objects such as lists and dicts are unhashable).
+
+`Py::Dict` stores the first-inserted key object and the latest value, so
+iteration yields the original key while `1`, `1.0`, and `True` address the
+same entry. `Py::Set` uses the same normalization. `hash(x)` returns an
+integer; its value may differ from CPython's and must not be persisted.
+
+## 5. Numbers (M2)
+
+| Expression | Lowering |
+| --- | --- |
+| `a + b`, `a - b`, `a * b` | `Py.add`, `Py.sub`, `Py.mul` |
+| `a / b` | `Py.div` (true division; always float, including int / int) |
+| `a // b` | `Py.floordiv` (floor, not truncation) |
+| `a % b` | `Py.mod` (sign of divisor) |
+| `divmod(a, b)` | `Py.divmod` |
+| `a ** b` | `Py.pow` (negative exponent → float) |
+| `-a`, `+a`, `~a` | `Py.neg`, `Py.pos`, `Py.invert` |
+| `a & b`, `a \| b`, `a ^ b` | `Py.bitand`, `Py.bitor`, `Py.bitxor` |
+| `a << b`, `a >> b` | `Py.lshift`, `Py.rshift` (negative shift → `ValueError`) |
+| `abs(a)` | `Py.abs` |
+| `round(a)`, `round(a, n)` | `Py.round` (banker's rounding) |
+
+Rules:
+
+- Booleans are integers in arithmetic: `True + True == 2`.
+- `int / int` produces a float; division by zero raises `ZeroDivisionError`.
+- Mixed `int`/`float` arithmetic promotes to float. Very large integers may
+  lose precision when compared with or converted to floats; the result
+  follows the target VM's double arithmetic.
+- `int` is arbitrary precision. The C mruby 4.0.0 build must include bigint
+  support; `go-mrbvm` provides it natively. A decimal literal longer than 255
+  digits exceeds the RITE bigint pool entry and is built at run time with
+  `Py.int_from_str`; CPython's 4,300-digit conversion limit is enforced at
+  compile time.
+- Very long string literals are split into chunks and concatenated at run
+  time because a RITE pool string is limited to 65,535 bytes.
+- Float formatting for `str`/`repr` is implemented by `Py.float_str` for the
+  common range; exact CPython formatting of extreme exponents is a documented
+  divergence.
+- `NaN` and infinity follow IEEE 754; `NaN != NaN`.
+- Complex numbers are deferred.
+
+## 6. Strings and f-strings (M2)
+
+- `str` is Unicode text, not bytes. `len(s)`, indexing, and slicing count
+  code points.
+- `s + t` requires both operands to be `str`; otherwise `TypeError`.
+- `s * n` repeats, with the usual Python negative and zero behavior.
+- `x in s` is a substring test; `s[i]` returns a one-character string.
+- Comparison is by code point, matching Python for valid UTF-8.
+- `str()` and `repr()` are separate. `Py.repr` produces Python-style quotes
+  and escapes; `Py.str` is the user-facing form. `repr` of arbitrary objects
+  uses `__repr__` when defined.
+- f-strings become a sequence of `Py.str`/`Py.repr` conversions and literal
+  parts. Conversion flags `!r`, `!s`, and `!a` are supported; `!a` uses
+  `Py.ascii`.
+- Format specifications (`f"{x:>10.2f}"`) support width, alignment, fill,
+  sign, zero padding, and the `d`, `f`, `e`, `g`, `s`, `x`, `X`, `o`, `b`
+  presentation types. Locale-aware and nested-spec forms are deferred.
+- `%` formatting on strings supports the common `%s`, `%r`, `%d`, `%i`,
+  `%f`, `%x`, `%o`, `%%`, width, and precision forms. Mapping keys and
+  starred width are deferred.
+- Supported methods: `upper`, `lower`, `strip`, `lstrip`, `rstrip`, `split`,
+  `rsplit`, `splitlines`, `join`, `startswith`, `endswith`, `find`, `rfind`,
+  `index`, `rindex`, `count`, `replace`, `isdigit`, `isalpha`, `isalnum`,
+  `isspace`, `islower`, `isupper`, `title`, `capitalize`, `zfill`, `format`.
+  Unicode case mapping may differ from the host Ruby version in rare cases.
+- `encode`, `decode`, `bytes`, and `bytearray` are deferred.
+
+## 7. Containers and slicing (M2)
+
+### 7.1 Lists
+
+`list` is a Ruby `Array` with Python operations routed through helpers where
+behavior differs:
+
+| Operation | Behavior |
+| --- | --- |
+| `a[i]`, `a[i] = v`, `del a[i]` | `Py.getitem` / `Py.setitem` / `Py.delitem`; out of range raises `IndexError` |
+| `a[i:j:k]` | `Py.slice`; clamped bounds, negative indices, `step == 0` raises `ValueError` |
+| `len(a)` | `Py.len` |
+| `a.append(x)`, `a.extend(it)`, `a.insert(i, x)` | Python semantics; insertion index clamps |
+| `a.pop()`, `a.pop(i)` | default last; empty or bad index raises `IndexError` |
+| `a.remove(x)` | raises `ValueError` when absent |
+| `a.index(x, start, stop)` | raises `ValueError` when absent |
+| `a.count(x)` | Python equality |
+| `a.sort(key=None, reverse=False)` | stable; returns `None`; mutates |
+| `a.reverse()` | returns `None` |
+| `a.copy()` | shallow copy |
+| `a.clear()` | empties in place |
+| `a + b`, `a * n` | new list; no aliasing surprises |
+| `a += b` | in-place extend, preserving identity of `a` |
+
+### 7.2 Tuples
+
+`Py::Tuple` is immutable and hashable. It supports indexing, slicing,
+iteration, `len`, concatenation, repetition, `count`, and `index`.
+Comparison with a list is always false. Unpacking works the same as for
+lists.
+
+### 7.3 Dicts
+
+`Py::Dict` preserves insertion order and Python key equality.
+
+Supported operations: `d[k]`, `d[k] = v`, `del d[k]`, `k in d`, `len`,
+iteration over keys, `get`, `setdefault`, `pop`, `popitem` (last inserted),
+`update`, `clear`, `copy`, `keys`, `values`, `items`, and `fromkeys`.
+Missing-key access raises `KeyError`.
+
+In v0.1, `keys()`, `values()`, and `items()` return lists of the current
+contents rather than live views. View identity, lazy updates, and set
+operations on views are deferred.
+
+### 7.4 Sets
+
+`Py::Set` supports `add`, `remove` (`KeyError` when absent), `discard`, `pop`,
+`clear`, `copy`, `update`, and `union`, `intersection`, `difference`,
+`symmetric_difference`, plus the corresponding operators, `issubset`,
+`issuperset`, and `isdisjoint`. Set iteration order is unspecified and may
+differ from CPython. `frozenset` is deferred.
+
+### 7.5 Unpacking and deletion
+
+- `a, b = expr` and `a, *rest = expr` evaluate the iterable once and check the
+  element count, raising `ValueError` on a mismatch.
+- Nested targets work recursively.
+- `del name` removes a local binding or a module global; reading it afterward
+  raises `NameError`.
+- `del a[i]` and `del d[k]` use the container helpers.
+- `del a[i:j]` is supported for lists.
+
+## 8. Iteration (M2)
+
+- `for` evaluates its iterable once.
+- Built-in containers, strings, ranges, `enumerate`, `zip`, `map`, `filter`,
+  and generators iterate through Ruby `each`.
+- User classes with `__iter__` return an iterator object; `__next__` is
+  called until it raises `StopIteration`. `Py.iter` wraps this protocol in an
+  `Enumerator`.
+- `next(iterator)` raises `StopIteration` when exhausted; the two-argument
+  form returns the default.
+- `break`, `continue`, and `return` inside a `for` body use block control
+  flow and run `finally` handlers correctly.
+- `for ... else` runs the `else` block only when the loop finishes without
+  `break`. `while ... else` is analogous.
+- Mutating a list while iterating follows the underlying `Array#each`
+  behavior; this matches Python's index-based iteration for common cases and
+  is covered by tests.
+- `reversed`, `sorted`, `sum`, `min`, `max`, `any`, `all`, `zip`,
+  `enumerate`, and `map` follow Python laziness where Python returns an
+  iterator. `list(...)` materializes.
+
+## 9. Calls and arguments (M2)
+
+- Arguments are evaluated left to right.
+- A call may mix positional arguments, keyword arguments, `*iterable`, and
+  `**mapping`. The code generator builds ordered containers and uses
+  `Py.callv` whenever the form is not a simple direct call.
+- Binding rules match Python:
+  - positional-only parameters reject keyword use;
+  - duplicate values for a parameter raise `TypeError`;
+  - missing required arguments raise `TypeError`;
+  - unexpected keywords raise `TypeError`;
+  - extra positional arguments are collected by `*args`;
+  - extra keywords are collected by `**kwargs`;
+  - defaults are applied in declaration order.
+- Keyword evaluation keeps source order in the keyword container.
+- Calling a non-callable raises `TypeError`.
+- Calling a class constructs an instance through `Py.construct`.
+- `obj.method` without a call produces `Py::BoundMethod`, preserving the
+  receiver when called later.
+
+## 10. Statements (M1–M3)
+
+### 10.1 Assignment
+
+- Simple and chained assignment evaluate the right-hand side once.
+- Augmented assignment evaluates the target's container and index once.
+  In-place operations are used for mutable containers (`list += ...`,
+  `set |= ...`); immutable values rebind.
+- Annotated assignment (`x: int = 1`) behaves as assignment; the annotation
+  itself is ignored in v0.1.
+- Assignment expressions (`:=`) are supported in M4.
+
+### 10.2 Conditionals and loops
+
+- `if`/`elif`/`else` uses Python truthiness.
+- `while` re-evaluates the condition each iteration; `else` uses a completion
+  flag.
+- `pass` evaluates to `nil` and emits no code beyond a label where needed.
+- `assert expr, msg` raises `AssertionError(msg)` when the expression is
+  false. Assertions are always enabled.
+
+### 10.3 Functions and classes
+
+- A `def` statement evaluates defaults once, then creates the function value.
+- A `class` statement executes its body in a new namespace, then creates the
+  class after the body completes.
+- Decorators are applied bottom-up after the function or class object is
+  created.
+- `@staticmethod`, `@classmethod`, and `@property` are recognized; other
+  decorators are deferred beyond v0.1.
+- Docstrings are not stored in `__doc__` in v0.1.
+- `global` and `nonlocal` declarations affect binding resolution and emit no
+  code.
+- A function with `yield` is a generator (M4); calling it returns an
+  `Enumerator` without executing the body.
+
+### 10.4 `with` and `match`
+
+`with` and `match` are deferred beyond v0.1. Both are rejected at compile time
+with a located error. The syntax model reserves nodes for them so the parser
+does not need to change later.
+
+## 11. Comprehensions and generators (M4)
+
+- List, set, dict, and generator expressions lower to an immediately invoked
+  closure with its own scope.
+- `for` clauses are nested in source order; `if` filters run after each
+  binding.
+- The outermost iterable is evaluated in the enclosing scope, as in Python.
+- List/set/dict comprehensions are eager; generator expressions are lazy.
+- Assignment expressions inside a comprehension bind in the containing
+  function scope, following Python 3.8 rules.
+- A generator function returns an `Enumerator`. `yield value` suspends and
+  produces a value; `yield from iterable` delegates.
+- `generator.send`, `throw`, and `close` are deferred. `next()` and `for`
+  work.
+- A `return value` in a generator ends iteration; the value becomes the
+  `StopIteration` argument for `next()` where observable.
+
+## 12. Exceptions (M3)
+
+- Python exceptions are Ruby classes under `Py::BaseException`, which inherits
+  from `StandardError` so that ordinary Ruby `rescue` and mruby's catch table
+  work.
+- The v0.1 hierarchy includes `BaseException`, `Exception`, `SystemExit`,
+  `KeyboardInterrupt`, `ArithmeticError`, `ZeroDivisionError`,
+  `AssertionError`, `AttributeError`, `IndexError`, `KeyError`, `NameError`,
+  `NotImplementedError`, `OSError`, `RuntimeError`, `StopIteration`,
+  `TypeError`, `UnicodeError`, and `ValueError`.
+- `raise E` and `raise E(args...)` construct and raise an instance. A bare
+  `raise` re-raises the active exception.
+- `raise ... from ...` and implicit exception chaining are deferred.
+- `try`/`except`/`else`/`finally` map to mruby rescue/ensure handlers.
+  `except` may name a class, a tuple of classes, or be bare. `as name` binds
+  the instance for the handler.
+- `else` runs only if no exception occurred. `finally` runs on every path,
+  including `return`, `break`, and `continue`.
+- Uncaught exceptions terminate the program with a non-zero status; the
+  traceback is the VM's, with Python source lines when `-g` is used.
+- `sys.exit(n)` raises `SystemExit`; uncaught, it exits with status `n`.
+  Catching `SystemExit` is supported but discouraged.
+
+## 13. Imports and modules (M3)
+
+- `import math` binds `math` to `Py::Stdlib::Math` if it is a supported
+  standard module.
+- `import project.module as m` compiles `project/module.py` and binds its
+  module object.
+- `from module import name` binds the constant or global. `from module import
+  *` is deferred.
+- `import a, b` binds both.
+- The import graph is resolved before code generation. Cycles are rejected in
+  v0.1 with a located error.
+- `__import__`, `importlib`, and imports computed from strings are deferred.
+- Supported standard modules in v0.1: `math` and `sys` (`argv`, `exit`,
+  `stdout`, `stderr`). `os`, `json`, `re`, `random`, and others are later.
+- `if __name__ == "__main__":` works by setting the entry module's `__name__`
+  to `"__main__"` and imported modules' names to their dotted names.
+
+## 14. Builtins (M1–M5)
+
+The v0.1 builtin set is:
+
+```text
+abs  all  any  bin  bool  callable  chr  dict  divmod  enumerate
+filter  float  format  getattr  hasattr  hash  hex  id  input
+int  isinstance  issubclass  iter  len  list  map  max  min  next
+object  oct  open  ord  pow  print  range  repr  reversed  round
+set  setattr  sorted  str  sum  super  tuple  type  zip
+```
+
+Notes:
+
+- `print` supports `sep`, `end`, `file`, and `flush`; default output goes to
+  `STDOUT` and is controlled by the host.
+- `sorted` is stable and accepts `key` and `reverse`.
+- `min` and `max` accept `key` and `default`.
+- `sum` accepts `start`.
+- `open` is capability-gated by `go-mrbvm`; without the file capability it
+  raises `OSError`.
+- `type(x)` returns the class object. Three-argument `type(...)` is deferred.
+- `id(x)` uses the VM's object identity; values are not comparable with
+  CPython.
+- `getattr`/`setattr`/`hasattr` operate on the static attribute model and the
+  dynamic fallback.
+- `input` reads a line from `STDIN`; the prompt is written to `STDOUT`.
+- `object` is the root class. `super` is supported in the forms described in
+  §1.3.
+
+## 15. Runtime helper API
+
+Generated code calls the `Py` module. The helper names are part of the
+compiler/runtime contract and are stable once a milestone lands.
+
+| Group | Helpers |
+| --- | --- |
+| truth and ordering | `truthy`, `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `compare`, `contains` |
+| numbers | `add`, `sub`, `mul`, `div`, `floordiv`, `mod`, `divmod`, `pow`, `neg`, `pos`, `invert`, `bitand`, `bitor`, `bitxor`, `lshift`, `rshift`, `abs`, `round`, `int_from_str` |
+| strings | `str`, `repr`, `ascii`, `float_str`, `format`, `format_percent`, `concat_str` |
+| containers | `len`, `getitem`, `setitem`, `delitem`, `slice`, `list`, `tuple`, `dict`, `set`, `sort`, `sorted` |
+| iteration | `iter`, `next`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
+| calls | `call`, `callv`, `bind`, `construct`, `super_send` |
+| attributes | `getattr`, `setattr`, `hasattr`, `delattr` |
+| modules | `module`, `module_get`, `module_set` |
+| exceptions | `raise`, `reraise` |
+| output | `print` |
+
+The runtime library is written in Ruby and compiled to `pylib.mrb`. It is
+loaded before the program:
+
+```sh
+gomruby -r pylib.mrb program.mrb
+```
+
+## 16. Known divergences from CPython
+
+These are intentional or accepted in v0.1 and are covered by documented test
+metadata:
+
+1. Error messages and traceback formatting differ.
+2. `is` for small integers and strings follows VM identity, not CPython
+   interning.
+3. `id()` and `hash()` values differ and are not stable across runs for
+   strings and sets.
+4. Set iteration order differs from CPython.
+5. `dict.keys()`, `values()`, and `items()` return lists, not live views.
+6. Docstrings and annotations are ignored.
+7. `list.sort` is stable (as in Python); other Ruby sort behavior is not
+   exposed.
+8. Unicode case mapping and float formatting may differ in edge cases.
+9. Recursion depth, memory limits, and integer-to-string conversion limits
+   are imposed by the VM, not by CPython's defaults.
+10. Exception chaining (`__cause__`, `__context__`) is not populated.
+11. `sys.exit` and `open` are mediated by the VM's sandbox.
+12. Multiple inheritance, metaclasses, descriptors, and `__slots__` are not
+    supported.
+
+## 17. Deferred and rejected constructs
+
+The compiler rejects these with a located "unsupported" error in v0.1:
+
+- `async`/`await`, async generators, `async for`, `async with`
+- threads, processes, signals, and `multiprocessing`
+- `eval`, `exec`, `compile`, `globals`, `locals`, frame introspection
+- `__import__`, `importlib`, dynamic imports, `from ... import *`
+- metaclasses (`metaclass=`), descriptors, `__getattr__`/`__setattr__`
+  custom behavior, `__slots__`
+- multiple inheritance and C3 MRO
+- decorators other than `staticmethod`, `classmethod`, and `property`
+- `with`, `match`, `except*`, exception groups
+- `bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`
+- generator `send`/`throw`/`close`
+- `pickle`, `gc`, `weakref`, `ctypes`, and C extensions
+- the standard library outside the v0.1 list
+
+## 18. Test obligations
+
+Every table row and rule above needs an executable case in the conformance
+corpus. The minimum per section:
+
+| Section | Corpus focus |
+| --- | --- |
+| 3 | each falsy value in `if`, `and`, `or`, `not`, comprehensions, user `__bool__`/`__len__` |
+| 4 | bool/int/float equality, list vs tuple, dict keys `1`/`1.0`/`True`, NaN, identity, chained comparisons |
+| 5 | division and floor signs, negative exponents, big integers, bit operations, `round` ties, overflow |
+| 6 | indexing, slicing, f-string conversions and format specs, `%` formatting, method edge cases |
+| 7 | negative and out-of-range subscripts, slice steps, in-place mutation, sorting stability, dict key normalization, set operations |
+| 8 | `for`/`else`, nested loops, break/continue through `finally`, user iterators, laziness |
+| 9 | defaults evaluated once, keyword-only and positional-only binding, splats, bound methods, error cases |
+| 10 | chained and augmented assignment, unpack mismatches, `global`/`nonlocal`, decorators, generators |
+| 11 | comprehension scope and evaluation order, generator laziness and `yield from` |
+| 12 | each handler form, `else`/`finally` interactions, re-raise, uncaught exit status |
+| 13 | imports with aliases, `__name__`, cycles rejected, missing modules |
+| 14 | each builtin's normal and error behavior |
+
+See [testing.md](testing.md) for the corpus format and differential harness.
