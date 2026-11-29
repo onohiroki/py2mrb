@@ -34,19 +34,23 @@ keyword-only parameters, multiple inheritance, and project imports are deferred.
 A program is one entry module plus every project module it imports, resolved
 at compile time.
 
-- Each module has a generated Ruby module object, for example
-  `PyMod_helpers`.
-- Functions, classes, and imported names are stored as **constants** on the
-  module object when they are defined once and never rebound.
+- Project modules are flattened into the root irep in dependency order.
+- Each module has a hidden prefix such as `__py_helpers__`. Functions and
+  classes are renamed with that prefix; module globals become Ruby globals
+  such as `$py___py_helpers__VALUE`.
 - Module-level variables that can be rebound, and names declared `global` in a
-  function, live in a per-module `Py::Dict`.
-- Reading an unbound global raises `NameError` at the point of use.
-- The entry module's top-level statements run in the root irep. The value of
-  the last statement is discarded; the process exit status is 0 unless an
-  uncaught exception or `sys.exit(n)` occurs.
+  function, use the module's prefixed globals. Reading an unbound global
+  raises `NameError` at the point of use.
+- The entry module's top-level statements run after imported modules. The
+  value of the last statement is discarded; the process exit status is 0
+  unless an uncaught exception or `sys.exit(n)` occurs.
+- Standard modules are runtime objects (`Py::Math`, `Py::Sys`, `Py::GC`,
+  `Py::IO`, ...). Unknown modules are imported at run time and raise
+  `ImportError`.
+- Relative imports and `import *` are deferred.
 
-Reserved names: `Py`, `PyMod_*`, and the hidden prefix `__py_*`. A program
-that defines a top-level name in this set is rejected.
+Reserved names: `Py` and the hidden prefix `__py_*`. A program that defines a
+top-level name in this set is rejected.
 
 ### 1.2 Functions and callables
 
@@ -477,18 +481,25 @@ executed.
 
 ## 13. Imports and modules (M3)
 
-- `import math` binds `math` to `Py::Stdlib::Math` if it is a supported
-  standard module.
-- `import project.module as m` compiles `project/module.py` and binds its
-  module object.
-- `from module import name` binds the constant or global. `from module import
-  *` is deferred.
+- `import math` binds `math` to the runtime `Py::Math` module. The same applies
+  to the other shims (`sys`, `gc`, `micropython`, `types`, `errno`, `io`,
+  `collections`, `array`, `struct`, `time`, `builtins`).
+- Project modules are found in the importing file's directory and
+  `Options.ModulePaths`, parsed as UTF-8, and flattened into the program with
+  prefixed names. Packages (`pkg/__init__.py`) and dotted names with an alias
+  are supported.
+- `import helper as h` records the alias; `h.func()` and `h.VALUE` are lowered
+  directly to the prefixed method/global.
+- `from module import name` binds a method object (function), class constant,
+  or global value. `from module import *` is deferred.
 - `import a, b` binds both.
-- The import graph is resolved before code generation. Cycles are rejected in
-  v0.1 with a located error.
-- `__import__`, `importlib`, and imports computed from strings are deferred.
-- Supported standard modules in v0.1: `math` and `sys` (`argv`, `exit`,
-  `stdout`, `stderr`). `os`, `json`, `re`, `random`, and others are later.
+- The import graph is resolved before code generation. Cycles are rejected
+  with a located error.
+- Unknown modules compile to `Py.import_module` / `Py.import_from` and raise
+  `ImportError` at run time, so feature checks such as
+  `try: import unicodedata` can work.
+- `__import__`, `importlib`, string-computed imports, and relative imports are
+  deferred.
 - `if __name__ == "__main__":` works by setting the entry module's `__name__`
   to `"__main__"` and imported modules' names to their dotted names.
 

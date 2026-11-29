@@ -108,14 +108,14 @@ files), 2026-11-29:
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile as-is | 62 / 1,049 (5.9%) | 949 fail on unavailable stdlib imports, 26 on relative imports, 9 on unsupported syntax, 3 on profile policy, 1 other |
-| Compile excluding import failures | 62 / 74 (83.8%) | shows the compiler subset once imports are removed from the denominator |
-| Smoke-run of compilable files | 56 / 62 exact stdout+exit | mostly helper/`__init__` modules; **not** an official unittest pass rate |
+| Compile as-is | 205 / 1,049 (19.5%) | unsupported decorators 124, relative imports 99, bytes literals 95, profile exclusions 86, keyword calls 67, `**kwargs` 65, multiple inheritance 58, dotted imports 42+27+20, other |
+| Behavioral unittest suite | not run | runtime imports of `unittest` / `test.support` and stdlib dependencies are not complete |
 
-The smoke-run is not a claim that CPython's tests pass. Most CPython test
-modules cannot yet compile because they import `unittest`, `test.support`, and
-the standard library. Tier B and Tier C below are the path to a real
-behavioral pass rate.
+Import syntax is now accepted broadly: unknown modules compile to a runtime
+`Py.import_module`/`Py.import_from` call and raise `ImportError` at run time.
+That raises compile acceptance but is not a behavioral pass rate. CPython test
+modules still need `unittest`, `test.support`, and much more of the standard
+library before Tier C can run them.
 
 ### MicroPython test suite
 
@@ -132,20 +132,23 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 
 | Stage | Result |
 | --- | --- |
-| Compile | 351 / 540 (65.0%) |
-| Skip output (`SKIP`) | 18 |
+| Compile | 375 / 540 (69.4%) |
+| Skip output (`SKIP`) | 8 |
 | Timeout | 1 |
-| Exact output match | 131 |
-| Output mismatch | 201 |
-| Effective match rate | 131 / 332 (39.5% of runnable, non-skipped) |
+| Exact output match | 150 |
+| Output mismatch | 216 |
+| Effective match rate | 150 / 366 (41.0% of runnable, non-skipped) |
+
+Project imports and the first runtime module shims (`gc`, `io`, `array`,
+`collections`, `time`, `errno`, `ubinascii`, `micropython`, `builtins`, ...)
+raised compile acceptance from 351 to 375. The remaining 165 compile failures
+are mostly bytes literals, deliberate profile exclusions, `**kwargs`,
+multiple inheritance, user decorators, and async.
 
 This is a preliminary harness: it does not yet implement every
 `run-tests.py` feature check, `.exp` regex substitution, or skip manifest.
-It is still a much better starting point than the 62/1,049 compile rate for
-CPython's suite. The 201 mismatches are actionable semantic gaps; examples
-include negative `bin`/`hex`/`oct` formatting, `next(iterator, default)`,
-`getattr(obj, name, default)`, `callable` on classes, and boolean subclass
-behaviour.
+It is still a much better starting point than the 205/1,049 compile rate for
+CPython's suite. The mismatches are actionable semantic gaps.
 
 Recommendation: use `tests/basics` (later `misc`, `float`, `unicode`) as the
 primary behavioral corpus, keep CPython `Lib/test` as the parser/AST corpus,
@@ -259,9 +262,9 @@ Rules:
 
 ## Execution corpus
 
-`testdata/programs/core` contains ten programs covering control flow,
+`testdata/programs/core` contains eleven programs covering control flow,
 functions, data structures, classes, exceptions, `with`, decorators,
-generators, and pattern matching. Build `pylib.mrb`, then run:
+generators, pattern matching, and project imports. Build `pylib.mrb`, then run:
 
 ```sh
 GOMRBC=/path/to/gomrbc make pylib

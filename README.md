@@ -18,9 +18,10 @@ no Ruby source is generated in the normal pipeline.
 
 > **Status: core M1–M4 features are implemented.** py2mrb compiles a
 > substantial Python 3.13 subset to RITE 04.00 and runs the result on both
-> `go-mrbvm` and mruby 4.0.0. The repository includes a conformance corpus and
-> a CPython parse gate. Generators, `match`, multiple inheritance, project
-> imports, `**kwargs`, and the wider standard library are still deferred.
+> `go-mrbvm` and mruby 4.0.0. The repository includes a conformance corpus, a
+> CPython parse gate, and a MicroPython test-suite baseline. Generators, basic
+> `match`, and project imports are implemented; `**kwargs`, multiple
+> inheritance, `bytes`, and the wider standard library are still deferred.
 
 ## Why
 
