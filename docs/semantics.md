@@ -614,8 +614,6 @@ The compiler rejects these with a located "unsupported" error in v0.1:
 - `except*` and exception groups
 - match rest patterns, mapping rest patterns, and positional class patterns
 - `complex`
-- `yield from` delegation edge cases around a generator that swallows or
-  reraises `GeneratorExit` during `close`
 - `pickle`, `weakref`, `ctypes`, and most modules outside the runtime shim list
 
 ## 18. Test obligations

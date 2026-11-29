@@ -183,9 +183,9 @@ The current compiler implements:
 | Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `re`, `traceback`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Deferred: `yield from` delegation edge cases, match rest/positional-class
-patterns, multiple-inheritance MRO beyond the first base, `import *`, complex
-numbers, async, threads, and most of the standard library.
+Deferred: match rest/positional-class patterns, multiple-inheritance MRO
+beyond the first base, `import *`, complex numbers, async, threads, and most
+of the standard library.
 
 Known divergences include CPython's 17-digit shortest float repr (the runtime
 uses the VM's shorter representation), printed forms of iterator objects

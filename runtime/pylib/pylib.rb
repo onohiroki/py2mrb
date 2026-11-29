@@ -5080,6 +5080,9 @@ module Py
     if object.is_a?(String) && name == "format"
       return Proc.new { |*parts| call_method(object, name, *parts) }
     end
+    if name == "throw" && object.respond_to?("py_throw_method")
+      return object.method(:py_throw_method)
+    end
     if object.respond_to?(name)
       method = object.method(name)
       if object.is_a?(Module)
@@ -5285,12 +5288,17 @@ module Py
       begin
         if sent.is_a?(GeneratorSentException)
           if PyCall.custom_method(iterator, "throw")
-            item = iterator.throw(sent.exception)
+            thrown = sent.exception
+            if thrown.respond_to?(:py_original) && !thrown.py_original.nil?
+              thrown = thrown.py_original
+            end
+            method_name = PyCall.resolve_method_name(iterator, "throw")
+            item = iterator.method(method_name).call(thrown)
           else
             raise sent.exception
           end
         elsif !sent.nil? && PyCall.custom_method(iterator, "send")
-          item = iterator.send(sent)
+          item = iterator.method(PyCall.resolve_method_name(iterator, "send")).call(sent)
         else
           item = Py.next(iterator)
         end
@@ -5300,7 +5308,7 @@ module Py
       begin
         sent = yielder.yield(item)
       rescue Py::GeneratorExit => exit_error
-        iterator.close if PyCall.custom_method(iterator, "close")
+        iterator.method(PyCall.resolve_method_name(iterator, "close")).call if PyCall.custom_method(iterator, "close")
         raise exit_error
       rescue Py::Exception => error
         sent = GeneratorSentException.new(error)
@@ -5439,6 +5447,9 @@ module Py
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
     end
+    if name == "throw" && object.respond_to?("py_throw_method")
+      return object.method(:py_throw_method).call(*args)
+    end
     if object.is_a?(Enumerator)
       case name
       when "send"
@@ -5475,6 +5486,9 @@ module Py
       when "throw"
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
+    end
+    if name == "throw" && object.respond_to?("py_throw_method")
+      return object.method(:py_throw_method).call(*args)
     end
     if object.is_a?(Enumerator)
       case name
@@ -5530,6 +5544,9 @@ module Py
       when "throw"
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
+    end
+    if name == "throw" && object.respond_to?("py_throw_method")
+      return object.method(:py_throw_method).call(*args)
     end
     if object.is_a?(Enumerator)
       case name
@@ -8044,7 +8061,7 @@ class GeneratorSentException
   end
 end
 
-class GeneratorThrownValue < Py::BaseException; end
+class GeneratorThrownValue < Py::Exception; end
 
 class GeneratorThrowSignal
   attr_reader :exception
@@ -8156,6 +8173,9 @@ class PyGenerator
     rescue Py::StopIteration => stop
       @closed = true
       raise Py::RuntimeError, "generator raised StopIteration"
+    rescue GeneratorThrownValue => error
+      @closed = true
+      raise Py::TypeError, "throw() argument must be an exception"
     end
     unless @fiber.alive?
       @closed = true
@@ -9404,9 +9424,17 @@ module PyCall
     end
   end
 
+  def self.resolve_method_name(object, name)
+    if name == "throw" && object.respond_to?("py_throw_method")
+      return "py_throw_method"
+    end
+    name
+  end
+
   def self.custom_method(object, name)
-    return false unless object.respond_to?(name)
-    owner = object.method(name).owner
+    resolved = resolve_method_name(object, name)
+    return false unless object.respond_to?(resolved)
+    owner = object.method(resolved).owner
     owner != Object && owner != Kernel && owner != BasicObject
   end
 

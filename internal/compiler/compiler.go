@@ -364,6 +364,8 @@ func rubyName(name string) string {
 		return "to_i"
 	case "__index__":
 		return "to_i"
+	case "throw":
+		return "py_throw_method"
 	}
 	if rubyKeywords[name] {
 		return "py_" + name
