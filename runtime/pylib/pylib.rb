@@ -9,6 +9,8 @@
 # The helpers use Ruby only for mechanics. Python behavior is implemented
 # here rather than delegated to Ruby operators.
 
+PY2MRB_MATH_DOMAIN_ERROR = Math::DomainError
+
 module Py
   class Bool; end
 
@@ -16,6 +18,13 @@ module Py
   class Exception < BaseException; end
   class ArithmeticError < Exception; end
   class ZeroDivisionError < ArithmeticError; end
+  class OverflowError < ArithmeticError; end
+  class FloatingPointError < ArithmeticError; end
+  class MemoryError < Exception; end
+  class RecursionError < Exception; end
+  class UnicodeError < Exception; end
+  class SystemExit < BaseException; end
+  class KeyboardInterrupt < BaseException; end
   class AssertionError < Exception; end
   class AttributeError < Exception; end
   class IndexError < Exception; end
@@ -79,6 +88,14 @@ module Py
       @items <=> other.to_a
     end
 
+    def +(other)
+      Py::Tuple.new(@items + other.to_a)
+    end
+
+    def *(count)
+      Py::Tuple.new(@items * count)
+    end
+
     def to_s
       if @items.length == 1
         "(" + Py.repr(@items[0]) + ",)"
@@ -89,6 +106,158 @@ module Py
 
     def inspect
       to_s
+    end
+  end
+
+  class Bytes < String
+    def initialize(data)
+      if data.is_a?(String)
+        super(String.new(data))
+      else
+        super("")
+        data.each { |byte| self << Py.byte_value(byte) }
+      end
+    end
+
+    def each
+      index = 0
+      while index < size
+        yield getbyte(index)
+        index += 1
+      end
+      self
+    end
+
+    def [](index)
+      if index.is_a?(Py::Slice)
+        return Py.slice_bytes(self, index)
+      end
+      position = index
+      position += size if position < 0
+      return nil if position < 0 || position >= size
+      getbyte(position)
+    end
+
+    def +(other)
+      bytes = String.new(self)
+      bytes += String.new(other)
+      Py::Bytes.new(bytes)
+    end
+
+    def *(count)
+      return Py::Bytes.new("") if count <= 0
+      Py::Bytes.new(String.new(self) * count)
+    end
+
+    def to_s
+      String.new(self)
+    end
+
+    def inspect
+      Py.repr(self)
+    end
+
+    def hash
+      String.new(self).hash
+    end
+
+    def eql?(other)
+      other.is_a?(Py::Bytes) && String.new(self) == String.new(other)
+    end
+
+    def ==(other)
+      other.is_a?(Py::Bytes) && String.new(self) == String.new(other)
+    end
+
+    def self.fromhex(text)
+      digits = text.gsub(" ", "")
+      if digits.length % 2 != 0
+        raise Py::ValueError, "non-hexadecimal number found in fromhex() arg"
+      end
+      out = ""
+      index = 0
+      while index < digits.length
+        chunk = digits[index, 2]
+        begin
+          out += chunk.to_i(16).chr
+        rescue
+          raise Py::ValueError, "non-hexadecimal number found in fromhex() arg"
+        end
+        index += 2
+      end
+      new(out)
+    end
+  end
+
+  class ByteArray < Bytes
+    def [](index)
+      result = super(index)
+      return result if result.nil? || result.is_a?(Integer)
+      Py::ByteArray.new(result)
+    end
+
+    def []=(*parts)
+      if parts.length == 3
+        position = parts[0]
+        length = parts[1]
+        data = parts[2]
+        data = data.is_a?(Py::Bytes) || data.is_a?(String) ? String.new(data) : Py.bytearray(data).to_s
+        super(position, length, data)
+        return data
+      end
+      index = parts[0]
+      value = parts[1]
+      if index.is_a?(Py::Slice)
+        return Py.slice_assign_bytes(self, index, value)
+      end
+      position = index
+      position += size if position < 0
+      raise Py::IndexError, "bytearray index out of range" if position < 0 || position >= size
+      setbyte(position, Py.byte_value(value))
+    end
+
+    def append(value)
+      self << Py.byte_value(value)
+      nil
+    end
+
+    def extend(values)
+      values.each { |value| self << Py.byte_value(value) }
+      nil
+    end
+
+    def insert(position, value)
+      position += size if position < 0
+      position = 0 if position < 0
+      position = size if position > size
+      self[position, 0] = Py.byte_value(value).chr
+      nil
+    end
+
+    def pop(position = -1)
+      position += size if position < 0
+      raise Py::IndexError, "pop index out of range" if position < 0 || position >= size
+      value = getbyte(position)
+      self[position, 1] = ""
+      value
+    end
+
+    def remove(value)
+      byte = Py.byte_value(value)
+      position = String.new(self).index(byte.chr)
+      raise Py::ValueError, "value not found in bytearray" if position.nil?
+      self[position, 1] = ""
+      nil
+    end
+
+    def clear
+      self[0, size] = ""
+      nil
+    end
+
+    def reverse
+      self[0, size] = String.new(self).reverse
+      nil
     end
   end
 
@@ -138,7 +307,16 @@ module Py
       @keys = []
     end
 
+    def check_hashable(key)
+      if (key.is_a?(Py::Set) && !key.is_a?(Py::FrozenSet)) ||
+         key.is_a?(Py::Dict) || key.is_a?(Array) ||
+         key.is_a?(Py::ByteArray)
+        raise Py::TypeError, "unhashable type: '" + Py.class_name(key.class) + "'"
+      end
+    end
+
     def normalize(key)
+      check_hashable(key)
       if key == true
         1
       elsif key == false
@@ -248,9 +426,7 @@ module Py
 
     def initialize(items)
       @items = []
-      items.each do |item|
-        @items << item unless @items.include?(item)
-      end
+      items.each { |item| add(item) }
     end
 
     def each(&block)
@@ -261,24 +437,89 @@ module Py
       @items.length
     end
 
+    def find_key(item)
+      @items.each { |existing| return existing if Py.eq(existing, item) }
+      nil
+    end
+
     def include?(item)
-      @items.include?(item)
+      !find_key(item).nil? || (@items.include?(nil) && Py.eq(nil, item))
     end
 
     def add(item)
-      @items << item unless @items.include?(item)
+      return nil if include?(item)
+      @items << item
       nil
     end
 
     def discard(item)
-      @items.delete(item)
+      existing = find_key(item)
+      @items.delete(existing) unless existing.nil?
       nil
     end
 
     def remove(item)
-      raise Py::KeyError, Py.repr(item) unless @items.include?(item)
-      @items.delete(item)
+      raise Py::KeyError, Py.repr(item) unless include?(item)
+      existing = find_key(item)
+      @items.delete(existing)
       nil
+    end
+
+    def pop
+      raise Py::KeyError, "pop from an empty set" if @items.empty?
+      @items.pop
+    end
+
+    def subset_of(other)
+      @items.each { |item| return false unless other.include?(item) }
+      true
+    end
+
+    def proper_subset_of(other)
+      length < other.length && subset_of(other)
+    end
+
+    def superset_of(other)
+      other.to_a.each { |item| return false unless include?(item) }
+      true
+    end
+
+    def proper_superset_of(other)
+      length > other.length && superset_of(other)
+    end
+
+    def update(other)
+      other.each { |item| add(item) }
+      nil
+    end
+
+    def intersection_update(other)
+      @items.each { |item| discard(item) unless other.include?(item) }
+      nil
+    end
+
+    def difference_update(other)
+      other.each { |item| discard(item) }
+      nil
+    end
+
+    def symmetric_difference_update(other)
+      result = symmetric_difference(other)
+      @items = result.to_a
+      nil
+    end
+
+    def isdisjoint(other)
+      @items.each { |item| return false if other.include?(item) }
+      true
+    end
+
+    def issubset(other)
+      subset_of(other)
+    end
+
+    def issuperset(other)
+      superset_of(other)
     end
 
     def clear
@@ -302,21 +543,15 @@ module Py
     end
 
     def union(other)
-      result = copy
-      other.each { |item| result.add(item) }
-      result
+      self.class.new(@items + other.to_a)
     end
 
     def intersection(other)
-      result = Py::Set.new([])
-      @items.each { |item| result.add(item) if other.include?(item) }
-      result
+      self.class.new(@items.select { |item| other.include?(item) })
     end
 
     def difference(other)
-      result = Py::Set.new([])
-      @items.each { |item| result.add(item) unless other.include?(item) }
-      result
+      self.class.new(@items.reject { |item| other.include?(item) })
     end
 
     def symmetric_difference(other)
@@ -326,6 +561,239 @@ module Py
     def to_s
       return "set()" if @items.empty?
       "{" + @items.map { |item| Py.repr(item) }.join(", ") + "}"
+    end
+
+    def inspect
+      to_s
+    end
+  end
+
+  class FrozenSet < Set
+    def initialize(items)
+      @items = []
+      items.each do |item|
+        next if @items.any? { |existing| Py.eq(existing, item) }
+        @items << item
+      end
+    end
+
+    def add(item)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'add'"
+    end
+
+    def discard(item)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'discard'"
+    end
+
+    def remove(item)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'remove'"
+    end
+
+    def pop
+      raise Py::AttributeError, "'frozenset' object has no attribute 'pop'"
+    end
+
+    def clear
+      raise Py::AttributeError, "'frozenset' object has no attribute 'clear'"
+    end
+
+    def copy
+      Py::FrozenSet.new(@items)
+    end
+
+    def update(other)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'update'"
+    end
+
+    def intersection_update(other)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'intersection_update'"
+    end
+
+    def difference_update(other)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'difference_update'"
+    end
+
+    def symmetric_difference_update(other)
+      raise Py::AttributeError, "'frozenset' object has no attribute 'symmetric_difference_update'"
+    end
+
+    def hash
+      total = 0
+      @items.each { |item| total ^= Py.hash(item) }
+      total
+    end
+
+    def eql?(other)
+      self == other
+    end
+
+    def to_s
+      return "frozenset()" if @items.empty?
+      "frozenset({" + @items.map { |item| Py.repr(item) }.join(", ") + "})"
+    end
+
+    def inspect
+      to_s
+    end
+  end
+
+  class MemoryView
+    def initialize(source, fmt = nil, readonly = nil)
+      @writable = source.is_a?(Py::ByteArray)
+      @array = nil
+      if source.is_a?(Py::ArrayModule::ArrayType)
+        @array = source
+        @data = Py::ByteArray.new(source.tobytes)
+        @format = fmt || source.typecode
+        @itemsize = Py.array_itemsize(source.typecode)
+        @writable = true
+      elsif source.is_a?(Py::MemoryView)
+        @data = Py::ByteArray.new(String.new(source.data))
+        @format = fmt || source.format
+        @itemsize = fmt.nil? ? source.itemsize : Py.array_itemsize(fmt)
+        @writable = source.readonly == false && source.data.is_a?(Py::ByteArray)
+      else
+        @data = source.is_a?(Py::ByteArray) ? source : Py::ByteArray.new(String.new(source))
+        @format = fmt || "B"
+        @itemsize = fmt.nil? ? 1 : Py.array_itemsize(fmt)
+      end
+      @writable = !readonly unless readonly.nil?
+    end
+
+    def data
+      @data
+    end
+
+    def format
+      @format
+    end
+
+    def itemsize
+      @itemsize
+    end
+
+    def ndim
+      1
+    end
+
+    def readonly
+      !@writable
+    end
+
+    def length
+      @data.size / @itemsize
+    end
+
+    def each
+      index = 0
+      while index < length
+        yield self[index]
+        index += 1
+      end
+      self
+    end
+
+    def [](index)
+      if index.is_a?(Py::Slice)
+        return Py.slice_memoryview(self, index)
+      end
+      position = index
+      position += length if position < 0
+      return nil if position < 0 || position >= length
+      offset = position * @itemsize
+      unsigned = 0
+      byte = 0
+      while byte < @itemsize
+        unsigned |= @data.getbyte(offset + byte) << (8 * byte)
+        byte += 1
+      end
+      case @format
+      when "b"
+        unsigned >= 128 ? unsigned - 256 : unsigned
+      when "h"
+        unsigned >= 32768 ? unsigned - 65536 : unsigned
+      when "i", "l"
+        unsigned >= 2147483648 ? unsigned - 4294967296 : unsigned
+      when "q"
+        limit = 1 << 63
+        unsigned >= limit ? unsigned - (limit * 2) : unsigned
+      else
+        unsigned
+      end
+    end
+
+    def []=(index, value)
+      raise Py::TypeError, "cannot modify read-only memory" unless @writable
+      if index.is_a?(Py::Slice)
+        if value.is_a?(Py::MemoryView) && value.itemsize != @itemsize
+          raise Py::ValueError, "memoryview assignment: lvalue and rvalue have different structures"
+        end
+        start, stop, step = Py.slice_indices(length, index)
+        if value.is_a?(Py::Bytes) || value.is_a?(String)
+          values = []
+          index = 0
+          while index < value.size
+            values << value.getbyte(index)
+            index += 1
+          end
+        else
+          values = Py.list(value)
+        end
+        positions = []
+        position = start
+        if step > 0
+          while position < stop
+            positions << position
+            position += step
+          end
+        else
+          while position > stop
+            positions << position
+            position += step
+          end
+        end
+        if positions.length != values.length
+          raise Py::ValueError, "memoryview assignment: lvalue and rvalue have different structures"
+        end
+        positions.each_with_index { |place, offset| self[place] = values[offset] }
+        return nil
+      end
+      position = index
+      position += length if position < 0
+      raise Py::IndexError, "index out of range" if position < 0 || position >= length
+      offset = position * @itemsize
+      number = value.to_i & ((1 << (8 * @itemsize)) - 1)
+      byte = 0
+      while byte < @itemsize
+        @data.setbyte(offset + byte, number & 0xff)
+        number = number >> 8
+        byte += 1
+      end
+      sync_array
+      nil
+    end
+
+    def sync_array
+      return if @array.nil?
+      items = []
+      index = 0
+      while index < length
+        items << self[index]
+        index += 1
+      end
+      @array.replace_items(items)
+    end
+
+    def tobytes
+      String.new(@data)
+    end
+
+    def tolist
+      Py.list(self)
+    end
+
+    def to_s
+      "<memory at 0x" + object_id.to_s(16) + ">"
     end
 
     def inspect
@@ -397,39 +865,75 @@ module Py
   RBMath = Math
 
   module Math
+    def self.to_float_arg(x)
+      if x.is_a?(Float)
+        x
+      elsif x.is_a?(Integer)
+        x.to_f
+      else
+        Py.float(x)
+      end
+    end
+
     def self.sqrt(x)
-      RBMath.sqrt(x)
+      RBMath.sqrt(to_float_arg(x))
     end
 
     def self.sin(x)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x.infinite?
       RBMath.sin(x)
     end
 
     def self.cos(x)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x.infinite?
       RBMath.cos(x)
     end
 
     def self.tan(x)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x.infinite?
       RBMath.tan(x)
     end
 
     def self.exp(x)
-      RBMath.exp(x)
+      RBMath.exp(to_float_arg(x))
     end
 
-    def self.log(x)
-      RBMath.log(x)
+    def self.log(x, base = nil)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x == 0
+      if base.nil?
+        RBMath.log(x)
+      else
+        base = to_float_arg(base)
+        raise Py::ValueError, "math domain error" if base == 0
+        denominator = RBMath.log(base)
+        raise Py::ZeroDivisionError, "division by zero" if denominator == 0
+        RBMath.log(x) / denominator
+      end
     end
 
     def self.log10(x)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x <= 0
       RBMath.log10(x)
     end
 
     def self.floor(x)
+      if x.is_a?(Float)
+        raise Py::ValueError, "math domain error" if x.nan?
+        raise Py::OverflowError, "math range error" if x.infinite?
+      end
       x.floor
     end
 
     def self.ceil(x)
+      if x.is_a?(Float)
+        raise Py::ValueError, "math domain error" if x.nan?
+        raise Py::OverflowError, "math range error" if x.infinite?
+      end
       x.ceil
     end
 
@@ -438,15 +942,29 @@ module Py
     end
 
     def self.pow(x, y)
+      x = to_float_arg(x)
+      y = to_float_arg(y)
+      if x < 0 && !y.infinite? && !y.nan? && y != y.to_i
+        raise Py::ValueError, "math domain error"
+      end
+      if x == 0 && y < 0 && !y.infinite?
+        raise Py::ValueError, "math domain error"
+      end
       x ** y
     end
 
     def self.fmod(x, y)
-      x % y
+      x = to_float_arg(x)
+      y = to_float_arg(y)
+      return 0.0 / 0.0 if x.nan? || y.nan?
+      raise Py::ValueError, "math domain error" if y == 0
+      raise Py::ValueError, "math domain error" if x.infinite?
+      return x if y.infinite?
+      x.remainder(y)
     end
 
     def self.atan(x)
-      RBMath.atan(x)
+      RBMath.atan(to_float_arg(x))
     end
 
     def self.atan2(y, x)
@@ -454,11 +972,11 @@ module Py
     end
 
     def self.asin(x)
-      RBMath.asin(x)
+      RBMath.asin(to_float_arg(x))
     end
 
     def self.acos(x)
-      RBMath.acos(x)
+      RBMath.acos(to_float_arg(x))
     end
 
     def self.pi
@@ -486,6 +1004,10 @@ module Py
     end
 
     def self.trunc(x)
+      if x.is_a?(Float)
+        raise Py::ValueError, "math domain error" if x.nan?
+        raise Py::OverflowError, "math range error" if x.infinite?
+      end
       x.to_i
     end
 
@@ -506,6 +1028,12 @@ module Py
     end
 
     def self.factorial(n)
+      unless n.is_a?(Integer)
+        raise Py::TypeError, "factorial() only accepts integral values"
+      end
+      if n < 0
+        raise Py::ValueError, "factorial() not defined for negative values"
+      end
       return 1 if n <= 1
       result = 1
       i = 2
@@ -514,6 +1042,130 @@ module Py
         i += 1
       end
       result
+    end
+
+    def self.copysign(x, y)
+      magnitude = x.abs.to_f
+      negative = y < 0 || (y == 0 && (1.0 / y) < 0)
+      negative ? magnitude * -1.0 : magnitude
+    end
+
+    def self.ldexp(x, n)
+      x * (2.0 ** n)
+    end
+
+    def self.log2(x)
+      x = to_float_arg(x)
+      raise Py::ValueError, "math domain error" if x <= 0
+      RBMath.log2(x)
+    end
+
+    def self.expm1(x)
+      RBMath.exp(x) - 1
+    end
+
+    def self.log1p(x)
+      RBMath.log(1 + x)
+    end
+
+    def self.sinh(x)
+      RBMath.sinh(x)
+    end
+
+    def self.cosh(x)
+      RBMath.cosh(x)
+    end
+
+    def self.tanh(x)
+      RBMath.tanh(x)
+    end
+
+    def self.isfinite(x)
+      !isnan(x) && !isinf(x)
+    end
+
+    def self.isclose(a, b, rel_tol = 1e-09, abs_tol = 0.0)
+      return false if isnan(a) || isnan(b)
+      return true if isinf(a) || isinf(b)
+      diff = (a - b).abs
+      diff <= abs_tol || diff <= [a.abs, b.abs].max * rel_tol
+    end
+
+    def self.tau
+      6.283185307179586
+    end
+
+    def self.asinh(x)
+      RBMath.asinh(x)
+    end
+
+    def self.acosh(x)
+      RBMath.acosh(x)
+    end
+
+    def self.atanh(x)
+      x = to_float_arg(x)
+      if !x.nan? && (x >= 1.0 || x <= -1.0)
+        raise Py::ValueError, "math domain error"
+      end
+      RBMath.atanh(x)
+    end
+
+    def self.erf(x)
+      RBMath.erf(x)
+    end
+
+    def self.erfc(x)
+      RBMath.erfc(x)
+    end
+
+    def self.gamma(x)
+      if x.is_a?(Float) && x.nan?
+        return x
+      end
+      if x == Float::INFINITY
+        return Float::INFINITY
+      end
+      if x == -Float::INFINITY
+        raise Py::ValueError, "math domain error"
+      end
+      if x <= 0 && x == x.to_i
+        raise Py::ValueError, "math domain error"
+      end
+      lanczos_gamma(x)
+    end
+
+    def self.lgamma(x)
+      if x.is_a?(Float) && x.nan?
+        return x
+      end
+      if x == Float::INFINITY || x == -Float::INFINITY
+        return Float::INFINITY
+      end
+      if x <= 0 && x == x.to_i
+        raise Py::ValueError, "math domain error"
+      end
+      return 0.0 if x == 1
+      Math.log(lanczos_gamma(x).abs)
+    end
+
+    def self.lanczos_gamma(x)
+      coefficients = [
+        676.5203681218851, -1259.1392167224028,
+        771.32342877765313, -176.61502916214059,
+        12.507343278686905, -0.13857109526572012,
+        9.9843695780195716e-6, 1.5056327351493116e-7
+      ]
+      if x < 0.5
+        return Math.pi / (Math.sin(Math.pi * x) * lanczos_gamma(1 - x))
+      end
+      z = x - 1
+      result = 0.99999999999980993
+      coefficients.each_with_index do |coefficient, index|
+        result += coefficient / (z + index + 1)
+      end
+      t = z + coefficients.length - 0.5
+      Math.sqrt(2 * Math.pi) * (t ** (z + 0.5)) * Math.exp(-t) * result
     end
   end
 
@@ -977,13 +1629,44 @@ module Py
             @items << 0
             index += 1
           end
+        elsif initial.is_a?(String) || initial.is_a?(Py::MemoryView)
+          data = Py.binary_string(initial)
+          width = Py.array_itemsize(@typecode)
+          offset = 0
+          while offset + width <= data.length
+            if @typecode == "f" || @typecode == "d"
+              @items << Py.binary_to_float(data, offset, width, false)
+            else
+              signed = @typecode == @typecode.downcase
+              @items << Py.int_from_binary(data, offset, width, false, signed)
+            end
+            offset += width
+          end
         elsif initial
-          initial.each { |item| @items << item }
+          initial.each do |item|
+            if @typecode == "f" || @typecode == "d"
+              @items << item.to_f
+            elsif @typecode == "c" || @typecode == "u"
+              @items << item
+            else
+              @items << item.to_i
+            end
+          end
+        end
+      end
+
+      def convert_item(item)
+        if @typecode == "f" || @typecode == "d"
+          item == true ? 1.0 : (item == false ? 0.0 : item.to_f)
+        elsif @typecode == "c" || @typecode == "u"
+          item
+        else
+          item.to_i
         end
       end
 
       def append(item)
-        @items << item
+        @items << convert_item(item)
         nil
       end
 
@@ -1001,7 +1684,7 @@ module Py
       end
 
       def []=(index, value)
-        @items[index] = value
+        @items[index] = convert_item(value)
       end
 
       def each(&block)
@@ -1012,13 +1695,42 @@ module Py
         @items.dup
       end
 
+      def replace_items(items)
+        @items = items.dup
+        nil
+      end
+
       def tolist
         @items.dup
       end
 
       def tobytes
         out = ""
-        @items.each { |item| out += item.chr }
+        @items.each do |item|
+          case @typecode
+          when "b", "B"
+            out += (item & 0xff).chr
+          when "h", "H"
+            value = item & 0xffff
+            out += (value & 0xff).chr + ((value >> 8) & 0xff).chr
+          when "i", "I", "l", "L"
+            value = item & 0xffffffff
+            out += (value & 0xff).chr + ((value >> 8) & 0xff).chr +
+              ((value >> 16) & 0xff).chr + ((value >> 24) & 0xff).chr
+          when "q", "Q"
+            low = item & 0xffffffffffffffff
+            8.times do
+              out += (low & 0xff).chr
+              low = low >> 8
+            end
+          when "f"
+            out += Py.float_to_binary(item.to_f, 4, false)
+          when "d"
+            out += Py.float_to_binary(item.to_f, 8, false)
+          else
+            out += item.to_i.chr
+          end
+        end
         out
       end
 
@@ -1035,7 +1747,11 @@ module Py
       end
 
       def to_s
-        "array('" + @typecode.to_s + "', [" + @items.map { |item| Py.repr(item) }.join(", ") + "])"
+        if @items.empty?
+          "array('" + @typecode.to_s + "')"
+        else
+          "array('" + @typecode.to_s + "', [" + @items.map { |item| Py.repr(item) }.join(", ") + "])"
+        end
       end
 
       def inspect
@@ -1049,16 +1765,159 @@ module Py
   end
 
   module Struct
+    SIZES = {
+      "x" => 1, "c" => 1, "b" => 1, "B" => 1, "?" => 1,
+      "h" => 2, "H" => 2, "e" => 2,
+      "i" => 4, "I" => 4, "l" => 4, "L" => 4, "f" => 4,
+      "q" => 8, "Q" => 8, "d" => 8,
+      "O" => 8, "S" => 8, "P" => 8
+    }
+
+    def self.parse(format)
+      index = 0
+      big_endian = false
+      native = false
+      if format.length > 0 && "@=<>!".include?(format[0, 1])
+        marker = format[0, 1]
+        big_endian = marker == ">" || marker == "!"
+        index = 1
+      end
+      fields = []
+      while index < format.length
+        count = 0
+        start = index
+        while index < format.length && format[index, 1].ord >= 48 && format[index, 1].ord <= 57
+          index += 1
+        end
+        count = index > start ? format[start, index - start].to_i : 1
+        char = format[index, 1]
+        index += 1
+        if char == "s" || char == "p"
+          size = count
+          fields << [char, size]
+        elsif SIZES.key?(char)
+          count.times { fields << [char, SIZES[char]] }
+        elsif char == " "
+          next
+        else
+          raise Py::ValueError, "bad char in struct format"
+        end
+      end
+      [fields, big_endian]
+    end
+
     def self.pack(format, *values)
-      raise Py::NotImplementedError, "struct.pack is not implemented yet"
+      fields, big_endian = parse(format)
+      out = ""
+      value_index = 0
+      fields.each do |field|
+        char = field[0]
+        size = field[1]
+        if char == "x"
+          out += "\x00"
+          next
+        end
+        value = values[value_index]
+        value_index += 1
+        value = 0 if value.nil? && char != "s" && char != "p"
+        case char
+        when "c"
+          out += value.is_a?(Integer) ? value.chr : value.to_s[0, 1]
+        when "b"
+          out += Py.int_to_binary(value.to_i, 1, big_endian)
+        when "B"
+          out += Py.int_to_binary(value.to_i, 1, big_endian)
+        when "?"
+          out += (value ? 1 : 0).chr
+        when "h", "H", "i", "I", "l", "L", "q", "Q"
+          out += Py.int_to_binary(value.to_i, size, big_endian)
+        when "e"
+          out += Py.float_to_binary(value.to_f, 2, big_endian)
+        when "f"
+          out += Py.float_to_binary(value.to_f, 4, big_endian)
+        when "d"
+          out += Py.float_to_binary(value.to_f, 8, big_endian)
+        when "s"
+          text = value.is_a?(String) ? String.new(value) : Py.str(value)
+          text = text[0, size] if text.length > size
+          out += text + "\x00" * (size - text.length)
+        when "p"
+          text = value.is_a?(String) ? String.new(value) : Py.str(value)
+          text = text[0, size - 1] if text.length > size - 1
+          out += text.length.chr + text + "\x00" * (size - text.length - 1)
+        when "O", "S", "P"
+          @objects ||= {}
+          identifier = value.object_id
+          @objects[identifier] = value
+          out += Py.int_to_binary(identifier, 8, big_endian)
+        end
+      end
+      Py::Bytes.new(out)
     end
 
     def self.unpack(format, data)
-      raise Py::NotImplementedError, "struct.unpack is not implemented yet"
+      fields, big_endian = parse(format)
+      raw = Py.binary_string(data)
+      out = []
+      offset = 0
+      fields.each do |field|
+        char = field[0]
+        size = field[1]
+        if char == "x"
+          offset += 1
+          next
+        end
+        case char
+        when "c"
+          out << raw[offset, 1]
+        when "b"
+          out << Py.int_from_binary(raw, offset, 1, big_endian, true)
+        when "B"
+          out << Py.int_from_binary(raw, offset, 1, big_endian, false)
+        when "?"
+          out << (raw.getbyte(offset) != 0)
+        when "h", "i", "l", "q"
+          out << Py.int_from_binary(raw, offset, size, big_endian, true)
+        when "H", "I", "L", "Q"
+          out << Py.int_from_binary(raw, offset, size, big_endian, false)
+        when "e", "f", "d"
+          out << Py.binary_to_float(raw, offset, size, big_endian)
+        when "s"
+          out << Py::Bytes.new(raw[offset, size])
+        when "p"
+          length = raw.getbyte(offset)
+          out << Py::Bytes.new(raw[offset + 1, length])
+        when "O", "S", "P"
+          @objects ||= {}
+          identifier = Py.int_from_binary(raw, offset, 8, big_endian, false)
+          out << (@objects[identifier] || identifier)
+        end
+        offset += size
+      end
+      Py::Tuple.new(out)
     end
 
     def self.calcsize(format)
-      raise Py::NotImplementedError, "struct.calcsize is not implemented yet"
+      fields, _ = parse(format)
+      total = 0
+      fields.each { |field| total += field[1] }
+      total
+    end
+
+    def self.pack_into(format, buffer, offset, *values)
+      data = pack(format, *values)
+      index = 0
+      while index < data.length
+        buffer[offset + index] = data.getbyte(index)
+        index += 1
+      end
+      nil
+    end
+
+    def self.unpack_from(format, buffer, offset = 0)
+      size = calcsize(format)
+      data = Py::Bytes.new(String.new(buffer)[offset, size])
+      unpack(format, data)
     end
   end
 
@@ -1147,6 +2006,22 @@ module Py
 
     def self.bool(x = false)
       Py.bool(x)
+    end
+
+    def self.bytes(x = 0, *rest)
+      Py.bytes(x, *rest)
+    end
+
+    def self.frozenset(x = [])
+      Py.frozenset(x)
+    end
+
+    def self.memoryview(x)
+      Py.memoryview(x)
+    end
+
+    def self.bytearray(x = 0, *rest)
+      Py.bytearray(x, *rest)
     end
 
     def self.callable(x)
@@ -1281,8 +2156,8 @@ module Py
       Py.reversed(x)
     end
 
-    def self.round(x, n = 0)
-      Py.round(x, n)
+    def self.round(x, *n)
+      n.empty? ? Py.round(x) : Py.round(x, n[0])
     end
 
     def self.set(x = [])
@@ -1293,12 +2168,12 @@ module Py
       Py.setattr(object, name, value)
     end
 
-    def self.sorted(x, reverse = false)
-      Py.sorted(x, reverse)
+    def self.sorted(x, *rest)
+      rest.empty? ? Py.sorted(x) : Py.sorted(x, rest[0])
     end
 
-    def self.str(x = "")
-      Py.str(x)
+    def self.str(x = "", *rest)
+      Py.str(x, *rest)
     end
 
     def self.sum(x, start = 0)
@@ -1432,10 +2307,99 @@ module Py
     end
   end
 
+  def self.augmented(a, b, method, name)
+    if custom_method?(a, name)
+      return a.send(name, b)
+    end
+    send(method, a, b)
+  end
+
+  def self.iadd(a, b)
+    if a.is_a?(Array)
+      a.concat(b.is_a?(Py::Tuple) ? b.to_a : b)
+      return a
+    end
+    augmented(a, b, "add", "__iadd__")
+  end
+
+  def self.isub(a, b)
+    augmented(a, b, "sub", "__isub__")
+  end
+
+  def self.imul(a, b)
+    if a.is_a?(Array)
+      a.replace(a * b)
+      return a
+    end
+    augmented(a, b, "mul", "__imul__")
+  end
+
+  def self.idiv(a, b)
+    augmented(a, b, "div", "__itruediv__")
+  end
+
+  def self.ifloordiv(a, b)
+    augmented(a, b, "floordiv", "__ifloordiv__")
+  end
+
+  def self.imod(a, b)
+    augmented(a, b, "mod", "__imod__")
+  end
+
+  def self.ipow(a, b)
+    augmented(a, b, "pow", "__ipow__")
+  end
+
+  def self.ilshift(a, b)
+    augmented(a, b, "lshift", "__ilshift__")
+  end
+
+  def self.irshift(a, b)
+    augmented(a, b, "rshift", "__irshift__")
+  end
+
+  def self.ibitor(a, b)
+    augmented(a, b, "bitor", "__ior__")
+  end
+
+  def self.ibitxor(a, b)
+    augmented(a, b, "bitxor", "__ixor__")
+  end
+
+  def self.ibitand(a, b)
+    augmented(a, b, "bitand", "__iand__")
+  end
+
   def self.add(a, b)
+    begin
+      add_impl(a, b)
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
+  end
+
+  def self.add_impl(a, b)
+    if a.is_a?(Py::Bytes) || b.is_a?(Py::Bytes)
+      if a.is_a?(Py::Bytes) && b.is_a?(Py::ArrayModule::ArrayType)
+        joined = String.new(a) + b.tobytes
+        return Py::Bytes.new(joined)
+      end
+      unless a.is_a?(Py::Bytes) && b.is_a?(Py::Bytes)
+        raise Py::TypeError, "can't concat to bytes"
+      end
+      joined = String.new(a) + String.new(b)
+      if a.is_a?(Py::ByteArray)
+        return Py::ByteArray.new(joined)
+      end
+      return Py::Bytes.new(joined)
+    end
     if a.is_a?(String) && b.is_a?(String)
       a + b
     elsif a.is_a?(Array) && b.is_a?(Array)
+      a + b
+    elsif a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple)
       a + b
     elsif a.is_a?(Py::ArrayModule::ArrayType) && b.is_a?(Py::ArrayModule::ArrayType)
       a + b
@@ -1454,6 +2418,12 @@ module Py
       a * b
     elsif a.is_a?(Array) && b.is_a?(Integer)
       a * b
+    elsif a.is_a?(Integer) && b.is_a?(Array)
+      b * a
+    elsif a.is_a?(Py::Bytes) && b.is_a?(Integer)
+      a * b
+    elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
+      b * a
     else
       num(a) * num(b)
     end
@@ -1466,6 +2436,27 @@ module Py
     x.to_f / y
   end
 
+  def self.float_divmod(x, y)
+    raise Py::ZeroDivisionError, "float divmod()" if y == 0
+    mod = x % y
+    div = (x - mod) / y
+    if mod != 0
+      if (y < 0) != (mod < 0)
+        mod += y
+        div -= 1.0
+      end
+    else
+      mod = 0.0 * y
+    end
+    if div != 0
+      floordiv = div.floor.to_f
+      floordiv += 1.0 if div - floordiv > 0.5
+    else
+      floordiv = 0.0 * (x / y)
+    end
+    [floordiv, mod]
+  end
+
   def self.floordiv(a, b)
     x = num(a)
     y = num(b)
@@ -1473,7 +2464,7 @@ module Py
     if x.is_a?(Integer) && y.is_a?(Integer)
       x / y
     else
-      (x / y).floor.to_f
+      float_divmod(x.to_f, y.to_f)[0]
     end
   end
 
@@ -1484,29 +2475,150 @@ module Py
     x = num(a)
     y = num(b)
     raise Py::ZeroDivisionError, "integer division or modulo by zero" if y == 0
+    if x.is_a?(Float) || y.is_a?(Float)
+      return float_divmod(x.to_f, y.to_f)[1]
+    end
     x % y
   end
 
+  def self.percent_value(value, type, flags, width, precision)
+    if type == "s" || type == "r" || type == "a"
+      body = type == "s" ? str(value) : (type == "r" ? repr(value) : ascii(value))
+      body = body[0, precision] if precision && precision < body.length
+      fill = flags.include?("0") && !flags.include?("-") ? "0" : " "
+      align = flags.include?("-") ? "<" : ">"
+      return pad_formatted("", "", body, fill, align, width || 0, false)
+    end
+    if type == "c"
+      body = value.is_a?(Integer) ? value.chr : str(value)
+      fill = flags.include?("0") && !flags.include?("-") ? "0" : " "
+      align = flags.include?("-") ? "<" : nil
+      return pad_formatted("", "", body, fill, align, width || 0, false)
+    end
+    spec = ""
+    if flags.include?("-")
+      spec += "<"
+    end
+    if flags.include?("+")
+      spec += "+"
+    elsif flags.include?(" ")
+      spec += " "
+    end
+    if flags.include?("#")
+      spec += "#"
+    end
+    if flags.include?("0") && !flags.include?("-")
+      spec += "0"
+    end
+    spec += (width || 0).to_s
+    spec += "." + precision.to_s if precision
+    mapped = type
+    mapped = "d" if type == "i" || type == "u"
+    spec += mapped
+    if type == "d" || type == "i" || type == "u" || type == "o" ||
+       type == "x" || type == "X"
+      value = value.to_i
+    elsif "eEfFgGn%".include?(type) &&
+          !(value.is_a?(Integer) || value.is_a?(Float)) &&
+          value != true && value != false
+      value = float(value)
+    end
+    format_value(value, spec)
+  end
+
   def self.format_percent(format, values)
-    if values.is_a?(Array) || values.is_a?(Py::Tuple)
+    mapping = nil
+    if values.is_a?(Py::Dict)
+      mapping = values
+      args = [values]
+    elsif values.is_a?(Array) || values.is_a?(Py::Tuple)
       args = values.to_a
     else
       args = [values]
     end
-    begin
-      pipe = format
-      pipe % args
-    rescue
-      out = format
-      args.each do |value|
-        out = out.sub("%s", str(value))
+    out = ""
+    index = 0
+    arg_index = 0
+    length = format.length
+    while index < length
+      ch = format[index, 1]
+      if ch != "%"
+        out += ch
+        index += 1
+        next
       end
-      out
+      index += 1
+      if index < length && format[index, 1] == "%"
+        out += "%"
+        index += 1
+        next
+      end
+      value = nil
+      if index < length && format[index, 1] == "(" && mapping
+        close = format.index(")", index)
+        key = format[index + 1, close - index - 1]
+        value = mapping[key]
+        index = close + 1
+      else
+        value = args[arg_index]
+        arg_index += 1
+      end
+      flags = ""
+      while index < length && "-+ 0#".include?(format[index, 1])
+        flags += format[index, 1]
+        index += 1
+      end
+      width = nil
+      if index < length && format[index, 1] == "*"
+        width = args[arg_index]
+        arg_index += 1
+        index += 1
+      else
+        start = index
+        while index < length && spec_digit?(format[index, 1])
+          index += 1
+        end
+        width = format[start, index - start].to_i if index > start
+      end
+      precision = nil
+      if index < length && format[index, 1] == "."
+        index += 1
+        if index < length && format[index, 1] == "*"
+          precision = args[arg_index]
+          arg_index += 1
+          index += 1
+        else
+          start = index
+          while index < length && spec_digit?(format[index, 1])
+            index += 1
+          end
+          precision = format[start, index - start].to_i
+        end
+      end
+      type = "s"
+      if index < length
+        type = format[index, 1]
+        index += 1
+      end
+      out += percent_value(value, type, flags, width, precision)
     end
+    out
   end
 
   def self.pow(a, b)
-    num(a) ** num(b)
+    base = num(a)
+    exponent = num(b)
+    if (base == 0 || base == 0.0) && exponent < 0 && exponent > -Float::INFINITY
+      raise Py::ZeroDivisionError, "0.0 cannot be raised to a negative power"
+    end
+    if base == 10.0 && exponent.is_a?(Integer) && exponent >= 0 && exponent <= 308
+      return (10 ** exponent).to_f
+    end
+    base ** exponent
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.neg(a)
@@ -1523,6 +2635,10 @@ module Py
 
   def self.invert(a)
     ~num(a)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.abs(a)
@@ -1530,29 +2646,74 @@ module Py
   end
 
   def self.lshift(a, b)
-    num(a) << num(b)
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for <<: 'float'"
+    end
+    shift = num(b)
+    raise Py::ValueError, "negative shift count" if shift < 0
+    num(a) << shift
   end
 
   def self.rshift(a, b)
-    num(a) >> num(b)
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for >>: 'float'"
+    end
+    shift = num(b)
+    raise Py::ValueError, "negative shift count" if shift < 0
+    num(a) >> shift
   end
 
   def self.bitor(a, b)
+    if (a.is_a?(Float) && !b.is_a?(Float)) || (b.is_a?(Float) && !a.is_a?(Float)) ||
+       a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for |: 'float'"
+    end
     return a.union(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) | num(b)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.bitxor(a, b)
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for ^: 'float'"
+    end
     return a.symmetric_difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) ^ num(b)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.bitand(a, b)
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for &: 'float'"
+    end
     return a.intersection(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) & num(b)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.eq(a, b)
+    if a.is_a?(Py::MemoryView) || b.is_a?(Py::MemoryView)
+      other = a.is_a?(Py::MemoryView) ? b : a
+      if other.is_a?(Py::MemoryView)
+        return String.new(a.data) == String.new(b.data)
+      elsif other.is_a?(Py::Bytes)
+        return String.new(a.is_a?(Py::MemoryView) ? a.data : b.data) == String.new(other)
+      end
+      return false
+    end
+    if a.is_a?(Py::Bytes) || b.is_a?(Py::Bytes)
+      return false unless a.is_a?(Py::Bytes) && b.is_a?(Py::Bytes)
+      return String.new(a) == String.new(b)
+    end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
       return num(a) == num(b)
@@ -1573,36 +2734,146 @@ module Py
     value.is_a?(Float) && value.nan?
   end
 
+  def self.compare(a, b)
+    if (a.is_a?(Array) || a.is_a?(Py::Tuple)) &&
+       (b.is_a?(Array) || b.is_a?(Py::Tuple))
+      unless (a.is_a?(Array) && b.is_a?(Array)) ||
+             (a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+        raise Py::TypeError, "comparison between different sequence types"
+      end
+      left = a.to_a
+      right = b.to_a
+      index = 0
+      while index < left.length && index < right.length
+        if Py.eq(left[index], right[index])
+          index += 1
+          next
+        end
+        return -1 if Py.lt(left[index], right[index])
+        return 1 if Py.gt(left[index], right[index])
+        raise Py::TypeError, "comparison failed"
+      end
+      return -1 if left.length < right.length
+      return 1 if left.length > right.length
+      return 0
+    end
+    a <=> b
+  end
+
   def self.lt(a, b)
+    if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
+       (b.is_a?(Array) || b.is_a?(Py::Tuple))
+      unless (a.is_a?(Array) && b.is_a?(Array)) ||
+             (a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+        raise Py::TypeError, "comparison between incompatible types"
+      end
+      return compare(a, b) < 0
+    end
+    if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+      return a.proper_subset_of(b)
+    end
+    if (a.is_a?(Py::Bytes) && !b.is_a?(Py::Bytes)) ||
+       (b.is_a?(Py::Bytes) && !a.is_a?(Py::Bytes))
+      raise Py::TypeError, "comparing bytes and non-bytes"
+    end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
       return num(a) < num(b)
     end
-    a < b
+    begin
+      a < b
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
   end
 
   def self.le(a, b)
+    if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
+       (b.is_a?(Array) || b.is_a?(Py::Tuple))
+      unless (a.is_a?(Array) && b.is_a?(Array)) ||
+             (a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+        raise Py::TypeError, "comparison between incompatible types"
+      end
+      return compare(a, b) <= 0
+    end
+    if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+      return a.subset_of(b)
+    end
+    if (a.is_a?(Py::Bytes) && !b.is_a?(Py::Bytes)) ||
+       (b.is_a?(Py::Bytes) && !a.is_a?(Py::Bytes))
+      raise Py::TypeError, "comparing bytes and non-bytes"
+    end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
       return num(a) <= num(b)
     end
-    a <= b
+    begin
+      a <= b
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
   end
 
   def self.gt(a, b)
+    if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
+       (b.is_a?(Array) || b.is_a?(Py::Tuple))
+      unless (a.is_a?(Array) && b.is_a?(Array)) ||
+             (a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+        raise Py::TypeError, "comparison between incompatible types"
+      end
+      return compare(a, b) > 0
+    end
+    if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+      return a.proper_superset_of(b)
+    end
+    if (a.is_a?(Py::Bytes) && !b.is_a?(Py::Bytes)) ||
+       (b.is_a?(Py::Bytes) && !a.is_a?(Py::Bytes))
+      raise Py::TypeError, "comparing bytes and non-bytes"
+    end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
       return num(a) > num(b)
     end
-    a > b
+    begin
+      a > b
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
   end
 
   def self.ge(a, b)
+    if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
+       (b.is_a?(Array) || b.is_a?(Py::Tuple))
+      unless (a.is_a?(Array) && b.is_a?(Array)) ||
+             (a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+        raise Py::TypeError, "comparison between incompatible types"
+      end
+      return compare(a, b) >= 0
+    end
+    if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+      return a.superset_of(b)
+    end
+    if (a.is_a?(Py::Bytes) && !b.is_a?(Py::Bytes)) ||
+       (b.is_a?(Py::Bytes) && !a.is_a?(Py::Bytes))
+      raise Py::TypeError, "comparing bytes and non-bytes"
+    end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
       return num(a) >= num(b)
     end
-    a >= b
+    begin
+      a >= b
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
   end
 
   def self.is_(a, b)
@@ -1626,14 +2897,22 @@ module Py
       container.key?(item)
     elsif container.is_a?(Py::Set)
       container.include?(item)
+    elsif container.is_a?(Py::Bytes)
+      container.include?(item)
     elsif container.is_a?(String)
       container.include?(item)
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
       container.to_a.include?(item)
     elsif container.is_a?(Enumerator)
       to_array(container).include?(item)
+    elsif container.respond_to?(:include?)
+      begin
+        container.include?(item)
+      rescue => error
+        raise Py::TypeError, error.to_s
+      end
     else
-      container.include?(item)
+      raise Py::TypeError, "argument of type '" + class_name(container.class) + "' is not iterable"
     end
   end
 
@@ -1646,7 +2925,11 @@ module Py
   end
 
   def self.len(value)
-    if value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
+    if value.is_a?(Py::MemoryView)
+      value.length
+    elsif value.is_a?(Py::Bytes)
+      value.bytesize
+    elsif value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
        value.is_a?(Py::Set) || value.is_a?(Py::Range) ||
        value.is_a?(Py::View) ||
        value.is_a?(Array) || value.is_a?(Hash)
@@ -1775,7 +3058,142 @@ module Py
                   value.step * step)
   end
 
+  def self.slice_indices(length, sl)
+    step = sl.step.nil? ? 1 : sl.step
+    raise Py::ValueError, "slice step cannot be zero" if step == 0
+    if step > 0
+      start = sl.start.nil? ? 0 : sl.start
+      stop = sl.stop.nil? ? length : sl.stop
+      start += length if start < 0
+      stop += length if stop < 0
+      start = 0 if start < 0
+      stop = 0 if stop < 0
+      start = length if start > length
+      stop = length if stop > length
+    else
+      start = sl.start.nil? ? length - 1 : sl.start
+      stop = sl.stop.nil? ? -1 : sl.stop
+      start += length if start < 0
+      if !sl.stop.nil?
+        stop += length if stop < 0
+      end
+      start = length - 1 if start >= length
+      start = -1 if start < -1
+      stop = -1 if stop < -1
+    end
+    [start, stop, step]
+  end
+
+  def self.slice_memoryview(value, sl)
+    length = value.length
+    start, stop, step = slice_indices(length, sl)
+    out = Py::ByteArray.new("")
+    index = start
+    if step > 0
+      while index < stop
+        item = value[index]
+        width = value.itemsize
+        byte = 0
+        while byte < width
+          out << (item & 0xff)
+          item = item >> 8
+          byte += 1
+        end
+        index += step
+      end
+    else
+      while index > stop
+        item = value[index]
+        width = value.itemsize
+        byte = 0
+        while byte < width
+          out << (item & 0xff)
+          item = item >> 8
+          byte += 1
+        end
+        index += step
+      end
+    end
+    Py::MemoryView.new(out, value.format, value.readonly)
+  end
+
+  def self.slice_bytes(value, sl)
+    length = value.size
+    start, stop, step = slice_indices(length, sl)
+    klass = value.is_a?(Py::ByteArray) ? Py::ByteArray : Py::Bytes
+    if step == 1
+      start = 0 if start < 0
+      stop = 0 if stop < 0
+      if stop <= start
+        return klass.new("")
+      end
+      return klass.new(String.new(value)[start, stop - start])
+    end
+    out = ""
+    index = start
+    raw = String.new(value)
+    if step > 0
+      while index < stop
+        out += raw.getbyte(index).chr
+        index += step
+      end
+    else
+      while index > stop
+        out += raw.getbyte(index).chr
+        index += step
+      end
+    end
+    klass.new(out)
+  end
+
+  def self.slice_assign_bytes(value, sl, items)
+    if !items.is_a?(Py::Bytes) && !items.is_a?(String) && !items.is_a?(Array) &&
+       !items.is_a?(Py::MemoryView)
+      raise Py::TypeError, "can assign only bytes, buffers, or iterables of ints"
+    end
+    data = if items.is_a?(Py::MemoryView)
+      String.new(items.data)
+    elsif items.is_a?(Array)
+      Py.bytearray(items).to_s
+    else
+      String.new(items)
+    end
+    length = value.size
+    start, stop, step = slice_indices(length, sl)
+    if step == 1
+      start = 0 if start < 0
+      stop = 0 if stop < 0
+      value[start, stop - start] = data
+      return nil
+    end
+    raw = String.new(value)
+    positions = []
+    index = start
+    if step > 0
+      while index < stop
+        positions << index
+        index += step
+      end
+    else
+      while index > stop
+        positions << index
+        index += step
+      end
+    end
+    if positions.length != data.length
+      raise Py::ValueError, "attempt to assign bytes of size " + data.length.to_s +
+        " to extended slice of size " + positions.length.to_s
+    end
+    positions.each_with_index do |position, offset|
+      raw.setbyte(position, data.getbyte(offset))
+    end
+    value[0, length] = raw
+    nil
+  end
+
   def self.getslice(value, sl)
+    return slice_memoryview(value, sl) if value.is_a?(Py::MemoryView)
+    return slice_bytes(value, sl) if value.is_a?(Py::Bytes)
     return slice_range(value, sl) if value.is_a?(Py::Range)
     length = len(value)
     step = sl.step.nil? ? 1 : sl.step
@@ -1812,7 +3230,9 @@ module Py
         index += step
       end
     end
-    if value.is_a?(String)
+    if value.is_a?(Py::Tuple)
+      Py.tuple(result)
+    elsif value.is_a?(String)
       result.join
     else
       result
@@ -1820,8 +3240,19 @@ module Py
   end
 
   def self.getitem(value, index)
+    if index == true
+      index = 1
+    elsif index == false
+      index = 0
+    end
     if index.is_a?(Py::Slice)
       return getslice(value, index)
+    end
+    if value.is_a?(Py::MemoryView)
+      return value[index]
+    end
+    if value.is_a?(Py::ArrayModule::ArrayType)
+      return value[index]
     end
     if value.is_a?(Py::Dict)
       raise Py::KeyError, repr(index) unless value.key?(index)
@@ -1841,6 +3272,9 @@ module Py
       return value.first + real * value.step
     end
     if value.is_a?(Array) || value.is_a?(Py::Tuple)
+      unless index.is_a?(Integer)
+        raise Py::TypeError, "sequence indices must be integers or slices"
+      end
       length = value.length
       real = index
       real += length if real < 0
@@ -1849,13 +3283,40 @@ module Py
       end
       return value[real]
     end
+    if value.is_a?(Py::Bytes)
+      if index.is_a?(Py::Slice)
+        return slice_bytes(value, index)
+      end
+      unless index.is_a?(Integer)
+        raise Py::TypeError, "byte indices must be integers or slices"
+      end
+      position = index
+      position += value.size if position < 0
+      raise Py::IndexError, "index out of range" if position < 0 || position >= value.size
+      return value.getbyte(position)
+    end
     if value.is_a?(String)
+      unless index.is_a?(Integer)
+        raise Py::TypeError, "string indices must be integers"
+      end
       return char_at(value, index)
     end
     value[index]
   end
 
   def self.setitem(value, index, item)
+    if value.is_a?(Py::MemoryView)
+      return value[index] = item
+    end
+    if value.is_a?(Py::ArrayModule::ArrayType)
+      return value[index] = item
+    end
+    if value.is_a?(Py::ByteArray)
+      return value[index] = item
+    end
+    if value.is_a?(Py::Bytes)
+      raise Py::TypeError, "'bytes' object does not support item assignment"
+    end
     if index.is_a?(Py::Slice)
       return setslice(value, index, item)
     end
@@ -1892,6 +3353,9 @@ module Py
   end
 
   def self.delitem(value, index)
+    if value.is_a?(Py::Bytes)
+      raise Py::TypeError, "'bytes' object does not support item deletion"
+    end
     if value.is_a?(Py::Dict)
       return value.delete(index)
     end
@@ -1920,8 +3384,7 @@ module Py
   end
 
   def self.set(items = [])
-    return items if items.is_a?(Py::Set)
-    Py::Set.new(items)
+    Py::Set.new(to_array(items))
   end
 
   def self.range(a = nil, b = nil, c = nil)
@@ -1935,6 +3398,17 @@ module Py
     end
   end
 
+  def self.float_to_int(value)
+    return 0 if value == 0
+    mantissa, exponent = exact_parts(value)
+    if exponent >= 0
+      number = mantissa << exponent
+    else
+      number = mantissa >> (-exponent)
+    end
+    value < 0 ? -number : number
+  end
+
   def self.int(value = 0)
     if value.nil?
       0
@@ -1942,6 +3416,13 @@ module Py
       1
     elsif value == false
       0
+    elsif value.is_a?(Float)
+      if value.nan?
+        raise Py::ValueError, "cannot convert float NaN to integer"
+      elsif value.infinite?
+        raise Py::OverflowError, "cannot convert float infinity to integer"
+      end
+      float_to_int(value)
     else
       value.to_i
     end
@@ -1951,15 +3432,119 @@ module Py
     text.to_i
   end
 
-  def self.float(value = 0.0)
-    if value == "inf" || value == "+inf"
-      Float::INFINITY
-    elsif value == "-inf"
-      -Float::INFINITY
-    elsif value == "nan" || value == "+nan" || value == "-nan"
-      0.0 / 0.0
+  def self.parse_float_string(text)
+    string = text.strip
+    negative = false
+    if string.start_with?("+")
+      string = string[1, string.length - 1]
+    elsif string.start_with?("-")
+      negative = true
+      string = string[1, string.length - 1]
+    end
+    lower = string.downcase
+    if lower == "inf" || lower == "infinity"
+      return negative ? -Float::INFINITY : Float::INFINITY
+    elsif lower == "nan"
+      return 0.0 / 0.0
+    end
+    significant_digits = ""
+    exponent = 0
+    seen_digit = false
+    seen_nonzero = false
+    significant = 0
+    seen_dot = false
+    index = 0
+    length = string.length
+    while index < length
+      ch = string[index, 1]
+      if ch == "."
+        break if seen_dot
+        seen_dot = true
+        index += 1
+      elsif ch == "_"
+        index += 1
+      elsif spec_digit?(ch)
+        digit = ch.ord - 48
+        if !seen_nonzero && digit == 0
+          exponent -= 1 if seen_dot
+        else
+          seen_nonzero = true
+          if significant < 19
+            significant_digits += ch
+            significant += 1
+            exponent -= 1 if seen_dot
+          elsif !seen_dot
+            exponent += 1
+          end
+        end
+        seen_digit = true
+        index += 1
+      else
+        break
+      end
+    end
+    if index < length && (string[index, 1] == "e" || string[index, 1] == "E")
+      index += 1
+      exp_negative = false
+      if index < length && (string[index, 1] == "+" || string[index, 1] == "-")
+        exp_negative = string[index, 1] == "-"
+        index += 1
+      end
+      exp_digits = 0
+      exp_value = 0
+      while index < length
+        if string[index, 1] == "_"
+          index += 1
+          next
+        end
+        break unless spec_digit?(string[index, 1])
+        exp_value = exp_value * 10 + string[index, 1].ord - 48
+        exp_digits += 1
+        index += 1
+      end
+      raise Py::ValueError, "could not convert string to float: " + repr(text) if exp_digits == 0
+      exp_value = -exp_value if exp_negative
+      exponent += exp_value
+    end
+    raise Py::ValueError, "could not convert string to float: " + repr(text) unless seen_digit
+    raise Py::ValueError, "could not convert string to float: " + repr(text) if index < length
+    if significant_digits == ""
+      result = 0.0
+    elsif exponent > 400
+      result = Float::INFINITY
+    elsif exponent < -400
+      result = 0.0
+    elsif exponent >= 0
+      result = (significant_digits.to_i * (10 ** exponent)).to_f
     else
+      remaining = -exponent
+      value = significant_digits.to_i.to_f
+      while remaining > 300
+        value = value / 1.0e300
+        remaining -= 300
+      end
+      result = value / (10 ** remaining).to_f
+    end
+    negative ? -result : result
+  end
+
+  def self.float(value = 0.0)
+    if value.is_a?(String)
+      parse_float_string(value)
+    elsif value == true
+      1.0
+    elsif value == false
+      0.0
+    elsif value.is_a?(Integer) || value.is_a?(Float)
       value.to_f
+    elsif value.respond_to?(:to_f)
+      result = value.to_f
+      unless result.is_a?(Float)
+        raise Py::TypeError, "__float__ returned non-float"
+      end
+      result
+    else
+      raise Py::TypeError, "float() argument must be a string or a number"
     end
   end
 
@@ -1980,11 +3565,39 @@ module Py
     return "inf" if value == Float::INFINITY
     return "-inf" if value == -Float::INFINITY
     text = value.to_s
-    if text.include?("e") && text.include?(".0e")
-      text = text.gsub(".0e", "e")
+    negative = text[0, 1] == "-"
+    text = text[1, text.length - 1] if negative
+    epos = text.index("e")
+    if epos.nil?
+      result = text
+    else
+      mantissa = text[0, epos]
+      exponent = text[epos + 1, text.length - epos - 1].to_i
+      dot = mantissa.index(".")
+      integer_digits = dot.nil? ? mantissa.length : dot
+      digits = dot.nil? ? mantissa : mantissa[0, dot] + mantissa[dot + 1, mantissa.length - dot - 1]
+      point = integer_digits + exponent
+      if point > 1 && point <= 16
+        if point >= digits.length
+          result = digits + "0" * (point - digits.length) + ".0"
+        else
+          result = digits[0, point] + "." + digits[point, digits.length - point]
+        end
+      elsif point <= 0 && point >= -3
+        result = "0." + "0" * (-point) + digits
+      else
+        lead = digits[0, 1]
+        rest = digits[1, digits.length - 1]
+        while rest.length > 0 && rest[rest.length - 1, 1] == "0"
+          rest = rest[0, rest.length - 1]
+        end
+        result = lead
+        result += "." + rest unless rest == ""
+        power = point - 1
+        result += "e" + (power < 0 ? "-" : "+") + power.abs.to_s.rjust(2, "0")
+      end
     end
-    text += ".0" unless text.include?(".") || text.include?("e") || text.include?("n") || text.include?("i")
-    text
+    (negative ? "-" : "") + result
   end
 
   def self.list_repr(value)
@@ -1992,23 +3605,330 @@ module Py
   end
 
   def self.class_name(cls)
-    return "bool" if cls == Py::Bool
+    return "bool" if cls == Py::Bool || cls == TrueClass || cls == FalseClass
     return "int" if cls == Integer
     return "float" if cls == Float
     return "str" if cls == String
     return "list" if cls == Array
     return "dict" if cls == Py::Dict
+    return "bytes" if cls == Py::Bytes
+    return "bytearray" if cls == Py::ByteArray
     return "tuple" if cls == Py::Tuple
     return "set" if cls == Py::Set
+    return "frozenset" if cls == Py::FrozenSet
+    return "memoryview" if cls == Py::MemoryView
     return "NoneType" if cls == NilClass
     if cls.is_a?(Class) && cls.ancestors.include?(Py::BaseException)
-      return cls.to_s
+      name = cls.to_s
+      return name[4, name.length - 4] if name.start_with?("Py::")
+      return name
     end
     cls.to_s
   end
 
-  def self.str(value = "")
-    if value.nil?
+  def self.byte_value(value)
+    unless value.is_a?(Integer)
+      raise Py::TypeError, "'" + class_name(value.class) + "' object cannot be interpreted as an integer"
+    end
+    if value < 0 || value > 255
+      raise Py::ValueError, "byte must be in range(0, 256)"
+    end
+    value
+  end
+
+  def self.bytes_repr(value)
+    out = "b'"
+    index = 0
+    raw = String.new(value)
+    while index < raw.length
+      byte = raw.getbyte(index)
+      if byte == 92
+        out += "\\\\"
+      elsif byte == 39
+        out += "\\'"
+      elsif byte == 10
+        out += "\\n"
+      elsif byte == 13
+        out += "\\r"
+      elsif byte == 9
+        out += "\\t"
+      elsif byte >= 32 && byte <= 126
+        out += byte.chr
+      else
+        text = byte.to_s(16)
+        out += "\\x" + (text.length < 2 ? "0" + text : text)
+      end
+      index += 1
+    end
+    out + "'"
+  end
+
+  def self.float_to_bits(value, size)
+    if value.nan?
+      return size == 4 ? 0x7fc00000 : 0x7ff8000000000000
+    end
+    if value == Float::INFINITY
+      return size == 4 ? 0x7f800000 : 0x7ff0000000000000
+    end
+    if value == -Float::INFINITY
+      return size == 4 ? 0xff800000 : 0xfff0000000000000
+    end
+    sign = value < 0 || (value == 0 && (1.0 / value) < 0) ? 1 : 0
+    magnitude = value.abs.to_f
+    if magnitude == 0
+      return sign == 1 ? (size == 4 ? 0x80000000 : 0x8000000000000000) : 0
+    end
+    fraction, exponent = RBMath.frexp(magnitude)
+    if size == 4
+      mantissa = round_to_integer(fraction * 16777216.0)
+      if mantissa >= 33554432
+        mantissa = mantissa / 2
+        exponent += 1
+      end
+      biased = exponent + 126
+      if biased <= 0
+        mantissa = mantissa >> (1 - biased)
+        biased = 0
+      elsif biased >= 255
+        return sign == 1 ? 0xff800000 : 0x7f800000
+      end
+      fraction_bits = biased == 0 ? mantissa : mantissa - 16777216
+      return (sign << 31) | (biased << 23) | (fraction_bits & 0x7fffff)
+    end
+    mantissa = round_to_integer(fraction * 9007199254740992.0)
+    if mantissa >= 18014398509481984
+      mantissa = mantissa / 2
+      exponent += 1
+    end
+    biased = exponent + 1022
+    if biased <= 0
+      mantissa = mantissa >> (1 - biased)
+      biased = 0
+    elsif biased >= 2047
+      return sign == 1 ? 0xfff0000000000000 : 0x7ff0000000000000
+    end
+    fraction_bits = biased == 0 ? mantissa : mantissa - 4503599627370496
+    (sign << 63) | (biased << 52) | (fraction_bits & 0xfffffffffffff)
+  end
+
+  def self.bits_to_float(bits, size)
+    if size == 4
+      sign = (bits >> 31) & 1
+      exponent = (bits >> 23) & 0xff
+      fraction = bits & 0x7fffff
+      if exponent == 255
+        value = fraction == 0 ? Float::INFINITY : (0.0 / 0.0)
+      elsif exponent == 0
+        value = fraction * (2.0 ** -149)
+      else
+        value = (1.0 + fraction / 8388608.0) * (2.0 ** (exponent - 127))
+      end
+    else
+      sign = (bits >> 63) & 1
+      exponent = (bits >> 52) & 0x7ff
+      fraction = bits & 0xfffffffffffff
+      if exponent == 2047
+        value = fraction == 0 ? Float::INFINITY : (0.0 / 0.0)
+      elsif exponent == 0
+        value = fraction * (2.0 ** -1074)
+      else
+        value = (1.0 + fraction / 4503599627370496.0) * (2.0 ** (exponent - 1023))
+      end
+    end
+    sign == 1 ? value * -1.0 : value
+  end
+
+  def self.float_to_half_bits(value)
+    if value.nan?
+      return 0x7e00
+    end
+    if value == Float::INFINITY
+      return 0x7c00
+    end
+    if value == -Float::INFINITY
+      return 0xfc00
+    end
+    sign = value < 0 || (value == 0 && (1.0 / value) < 0) ? 1 : 0
+    magnitude = value.abs.to_f
+    return sign << 15 if magnitude == 0
+    fraction, exponent = RBMath.frexp(magnitude)
+    mantissa = round_to_integer(fraction * 2048.0)
+    if mantissa >= 2048
+      mantissa = mantissa / 2
+      exponent += 1
+    end
+    biased = exponent + 14
+    if biased <= 0
+      fraction = round_to_integer(magnitude * (2.0 ** 24))
+      fraction = 1023 if fraction > 1023
+      return (sign << 15) | fraction
+    elsif biased >= 31
+      return sign == 1 ? 0xfc00 : 0x7c00
+    end
+    fraction_bits = mantissa - 1024
+    (sign << 15) | (biased << 10) | (fraction_bits & 0x3ff)
+  end
+
+  def self.half_bits_to_float(bits)
+    sign = (bits >> 15) & 1
+    exponent = (bits >> 10) & 0x1f
+    fraction = bits & 0x3ff
+    if exponent == 31
+      value = fraction == 0 ? Float::INFINITY : (0.0 / 0.0)
+    elsif exponent == 0
+      value = fraction * (2.0 ** -24)
+    else
+      value = (1.0 + fraction / 1024.0) * (2.0 ** (exponent - 15))
+    end
+    sign == 1 ? value * -1.0 : value
+  end
+
+  def self.float_to_binary(value, size, big_endian)
+    bits = size == 2 ? float_to_half_bits(value) : float_to_bits(value, size)
+    bytes = []
+    total = size
+    index = 0
+    while index < total
+      bytes << (bits & 0xff)
+      bits = bits >> 8
+      index += 1
+    end
+    bytes.reverse! if big_endian
+    out = ""
+    bytes.each { |byte| out += byte.chr }
+    out
+  end
+
+  def self.binary_to_float(data, offset, size, big_endian)
+    bits = 0
+    index = 0
+    while index < size
+      byte = data.getbyte(offset + index)
+      if big_endian
+        bits = (bits << 8) | byte
+      else
+        bits |= byte << (8 * index)
+      end
+      index += 1
+    end
+    size == 2 ? half_bits_to_float(bits) : bits_to_float(bits, size)
+  end
+
+  def self.int_from_binary(data, offset, size, big_endian, signed)
+    value = 0
+    index = 0
+    while index < size
+      byte = data.getbyte(offset + index)
+      if big_endian
+        value = (value << 8) | byte
+      else
+        value |= byte << (8 * index)
+      end
+      index += 1
+    end
+    if signed
+      limit = 1 << (8 * size - 1)
+      value -= limit * 2 if value >= limit
+    end
+    value
+  end
+
+  def self.int_to_binary(value, size, big_endian)
+    bytes = []
+    number = value & ((1 << (8 * size)) - 1)
+    index = 0
+    while index < size
+      bytes << (number & 0xff)
+      number = number >> 8
+      index += 1
+    end
+    bytes.reverse! if big_endian
+    out = ""
+    bytes.each { |byte| out += byte.chr }
+    out
+  end
+
+  def self.binary_string(value)
+    if value.is_a?(Py::MemoryView)
+      String.new(value.data)
+    elsif value.is_a?(Py::Bytes) || value.is_a?(String)
+      String.new(value)
+    else
+      raise Py::TypeError, "a bytes-like object is required"
+    end
+  end
+
+  def self.bytes_literal(data)
+    Py::Bytes.new(data)
+  end
+
+  def self.array_itemsize(typecode)
+    case typecode
+    when "b", "B", "c" then 1
+    when "h", "H" then 2
+    when "i", "I", "l", "L", "f" then 4
+    when "q", "Q", "d" then 8
+    else 1
+    end
+  end
+
+  def self.memoryview(source)
+    Py::MemoryView.new(source)
+  end
+
+  def self.frozenset(value = [])
+    Py::FrozenSet.new(to_array(value))
+  end
+
+  def self.bytes(value = 0, encoding = nil, errors = nil)
+    case value
+    when Integer
+      raise Py::ValueError, "negative count" if value < 0
+      Py::Bytes.new("\x00" * value)
+    when Py::Bytes
+      Py::Bytes.new(String.new(value))
+    when Py::MemoryView
+      Py::Bytes.new(String.new(value.data))
+    when Py::ArrayModule::ArrayType
+      Py::Bytes.new(value.tobytes)
+    when String
+      raise Py::TypeError, "string argument without an encoding" if encoding.nil?
+      Py::Bytes.new(String.new(value))
+    else
+      raise Py::TypeError, "encoding without a string argument" unless encoding.nil?
+      Py::Bytes.new(to_array(value).map { |item| byte_value(item) })
+    end
+  end
+
+  def self.bytearray(value = 0, encoding = nil, errors = nil)
+    case value
+    when Integer
+      raise Py::ValueError, "negative count" if value < 0
+      Py::ByteArray.new("\x00" * value)
+    when Py::Bytes
+      Py::ByteArray.new(String.new(value))
+    when Py::MemoryView
+      Py::ByteArray.new(String.new(value.data))
+    when Py::ArrayModule::ArrayType
+      Py::ByteArray.new(value.tobytes)
+    when String
+      raise Py::TypeError, "string argument without an encoding" if encoding.nil?
+      Py::ByteArray.new(String.new(value))
+    else
+      raise Py::TypeError, "encoding without a string argument" unless encoding.nil?
+      Py::ByteArray.new(to_array(value).map { |item| byte_value(item) })
+    end
+  end
+
+  def self.str(value = "", *rest)
+    if value.is_a?(Py::BaseException)
+      message = value.message
+      return message.nil? ? "" : message
+    elsif value.is_a?(Py::Bytes)
+      raise Py::TypeError, "str() takes at most 3 arguments" if rest.length > 2
+      return String.new(value) unless rest.empty?
+      return repr(value)
+    elsif value.nil?
       "None"
     elsif value == true
       "True"
@@ -2020,16 +3940,76 @@ module Py
       float_str(value)
     elsif value.is_a?(Array)
       list_repr(value)
+    elsif value.is_a?(Method) || value.is_a?(Proc)
+      repr(value)
     elsif value.is_a?(Class)
       "<class '" + class_name(value) + "'>"
     else
-      value.to_s
+      if custom_method?(value, "to_s")
+        value.to_s
+      elsif custom_method?(value, "inspect")
+        value.inspect
+      else
+        value.to_s
+      end
     end
   end
 
+  def self.escape_string(value)
+    out = ""
+    value.each_char do |char|
+      code = char.ord
+      if char == "\\"
+        out += "\\\\"
+      elsif char == "'"
+        out += "\\'"
+      elsif char == "\n"
+        out += "\\n"
+      elsif char == "\r"
+        out += "\\r"
+      elsif char == "\t"
+        out += "\\t"
+      elsif code < 32 || code == 127
+        text = code.to_s(16)
+        out += "\\x" + (text.length < 2 ? "0" + text : text)
+      else
+        out += char
+      end
+    end
+    out
+  end
+
+  def self.custom_method?(value, name)
+    begin
+      method = value.method(name)
+      owner = method.owner
+      owner != Object && owner != Kernel && owner != BasicObject
+    rescue
+      false
+    end
+  end
+
+  def self.default_repr(value)
+    label = class_name(value.class)
+    label = "object" if value.class == Object
+    "<" + label + " object at 0x" + value.object_id.to_s(16) + ">"
+  end
+
   def self.repr(value)
-    if value.is_a?(String)
-      "'" + value.gsub("\\", "\\\\").gsub("'", "\\'").gsub("\n", "\\n") + "'"
+    if value.is_a?(Py::BaseException)
+      message = value.message
+      return class_name(value.class) + "()" if message.nil? || message == ""
+      return class_name(value.class) + "(" + repr(message) + ")"
+    elsif value.is_a?(Py::ByteArray)
+      "bytearray(" + bytes_repr(value) + ")"
+    elsif value.is_a?(Py::Bytes)
+      bytes_repr(value)
+    elsif value.is_a?(String)
+      if value.include?("'") && !value.include?("\"")
+        "\"" + escape_string(value).gsub("\\'", "'").gsub("\"", "\\\"") + "\""
+      else
+        "'" + escape_string(value) + "'"
+      end
     elsif value.nil?
       "None"
     elsif value == true
@@ -2038,8 +4018,16 @@ module Py
       "False"
     elsif value.is_a?(Array)
       list_repr(value)
+    elsif value.is_a?(Py::MemoryView)
+      value.to_s
+    elsif value.is_a?(Method) || value.is_a?(Proc)
+      "<function " + (value.respond_to?(:name) ? value.name.to_s : "lambda") + ">"
     else
-      value.inspect
+      if custom_method?(value, "inspect")
+        value.inspect
+      else
+        default_repr(value)
+      end
     end
   end
 
@@ -2053,69 +4041,364 @@ module Py
     out
   end
 
-  def self.fixed_float(value, precision)
-    scale = 10 ** precision
-    scaled = (value.to_f * scale).round
-    sign = scaled < 0 ? "-" : ""
-    whole = scaled.abs / scale
-    frac = scaled.abs % scale
-    frac_text = frac.to_s
-    frac_text = "0" * (precision - frac_text.length) + frac_text if frac_text.length < precision
-    sign + whole.to_s + "." + frac_text
+  def self.spec_digit?(ch)
+    return false if ch.nil? || ch.length != 1
+    code = ch.ord
+    code >= 48 && code <= 57
+  end
+
+  def self.strip_float_zeros(text)
+    if text.include?(".")
+      while text.length > 1 && text[text.length - 1, 1] == "0"
+        text = text[0, text.length - 1]
+      end
+      if text.length > 0 && text[text.length - 1, 1] == "."
+        text = text[0, text.length - 1]
+      end
+    end
+    text
+  end
+
+  def self.exact_parts(value)
+    fraction, exponent = RBMath.frexp(value.abs)
+    mantissa = (fraction * 9007199254740992.0).to_i
+    [mantissa, exponent - 53]
+  end
+
+  def self.exact_scaled_round(value, shift)
+    mantissa, exponent = exact_parts(value)
+    if exponent >= 0
+      numerator = mantissa << exponent
+      denominator = 1
+    else
+      numerator = mantissa
+      denominator = 1 << (-exponent)
+    end
+    if shift >= 0
+      numerator *= 10 ** shift
+    elsif shift < 0
+      denominator *= 10 ** (-shift)
+    end
+    quotient = numerator / denominator
+    remainder = numerator % denominator
+    twice = remainder * 2
+    if twice > denominator || (twice == denominator && quotient % 2 == 1)
+      quotient += 1
+    end
+    quotient
+  end
+
+  def self.ge_pow10(value, exponent)
+    mantissa, power = exact_parts(value)
+    if power >= 0
+      numerator = mantissa << power
+      denominator = 1
+    else
+      numerator = mantissa
+      denominator = 1 << (-power)
+    end
+    if exponent >= 0
+      numerator >= denominator * (10 ** exponent)
+    else
+      numerator * (10 ** (-exponent)) >= denominator
+    end
+  end
+
+  def self.decimal_exponent(value)
+    return 0 if value == 0
+    exponent = Math.log10(value).floor
+    exponent -= 1 while !ge_pow10(value, exponent)
+    exponent += 1 while ge_pow10(value, exponent + 1)
+    exponent
+  end
+
+  def self.fixed_abs(value, precision)
+    if value == 0
+      return precision > 0 ? "0." + "0" * precision : "0"
+    end
+    rounded = exact_scaled_round(value, precision)
+    if precision > 0
+      scale = 10 ** precision
+      whole = rounded / scale
+      fraction = rounded % scale
+      whole.to_s + "." + fraction.to_s.rjust(precision, "0")
+    else
+      rounded.to_s
+    end
+  end
+
+  def self.scientific_abs(value, precision, upper)
+    if value == 0
+      exponent = 0
+      rounded = 0
+    else
+      exponent = decimal_exponent(value)
+      rounded = exact_scaled_round(value, precision - exponent)
+      if rounded >= 10 ** (precision + 1)
+        exponent += 1
+        rounded = rounded / 10
+      end
+    end
+    digits = rounded.to_s.rjust(precision + 1, "0")
+    mantissa = digits[0, 1]
+    if precision > 0
+      mantissa += "." + digits[1, precision]
+    end
+    marker = upper ? "E" : "e"
+    sign = exponent < 0 ? "-" : "+"
+    mantissa + marker + sign + exponent.abs.to_s.rjust(2, "0")
+  end
+
+  def self.general_abs(value, precision, alternate, upper)
+    precision = 1 if precision == 0
+    if value == 0
+      exponent = 0
+    else
+      exponent = decimal_exponent(value)
+      rounded = exact_scaled_round(value, precision - 1 - exponent)
+      exponent += 1 if rounded >= 10 ** precision
+    end
+    if exponent >= -4 && exponent < precision
+      text = fixed_abs(value, precision - 1 - exponent)
+      text = strip_float_zeros(text) unless alternate
+      return text
+    end
+    text = scientific_abs(value, precision - 1, upper)
+    unless alternate
+      epos = text.index("e")
+      epos = text.index("E") if epos.nil?
+      if epos
+        mantissa = text[0, epos]
+        while mantissa.length > 1 && mantissa[mantissa.length - 1, 1] == "0"
+          mantissa = mantissa[0, mantissa.length - 1]
+        end
+        if mantissa.length > 0 && mantissa[mantissa.length - 1, 1] == "."
+          mantissa = mantissa[0, mantissa.length - 1]
+        end
+        text = mantissa + text[epos, text.length - epos]
+      end
+    end
+    text
+  end
+
+  def self.group_digits(text, separator)
+    return text if separator.nil?
+    out = ""
+    count = 0
+    index = text.length - 1
+    while index >= 0
+      out = text[index, 1] + out
+      count += 1
+      if count % 3 == 0 && index > 0
+        out = separator + out
+      end
+      index -= 1
+    end
+    out
+  end
+
+  def self.add_grouping(text, separator)
+    return text if separator.nil?
+    dot = text.index(".")
+    if dot.nil?
+      return group_digits(text, separator)
+    end
+    group_digits(text[0, dot], separator) + text[dot, text.length - dot]
+  end
+
+  def self.parse_format_spec(spec)
+    fill = " "
+    align = nil
+    sign = "-"
+    alternate = false
+    zero = false
+    width = 0
+    grouping = nil
+    precision = nil
+    type = ""
+    index = 0
+    length = spec.length
+    if length >= 2 && "<>=^".include?(spec[1])
+      fill = spec[0, 1]
+      align = spec[1, 1]
+      index = 2
+    elsif length >= 1 && "<>=^".include?(spec[0, 1])
+      align = spec[0, 1]
+      index = 1
+    end
+    if index < length && "+- ".include?(spec[index, 1])
+      sign = spec[index, 1]
+      index += 1
+    end
+    if index < length && spec[index, 1] == "#"
+      alternate = true
+      index += 1
+    end
+    if index < length && spec[index, 1] == "0"
+      zero = true
+      index += 1
+    end
+    start = index
+    while index < length && spec_digit?(spec[index, 1])
+      index += 1
+    end
+    width = spec[start, index - start].to_i
+    if index < length && (spec[index, 1] == "," || spec[index, 1] == "_")
+      grouping = spec[index, 1]
+      index += 1
+    end
+    if index < length && spec[index, 1] == "."
+      index += 1
+      start = index
+      while index < length && spec_digit?(spec[index, 1])
+        index += 1
+      end
+      precision = spec[start, index - start].to_i
+    end
+    type = spec[index, length - index] if index < length
+    [fill, align, sign, alternate, zero, width, grouping, precision, type]
+  end
+
+  def self.pad_formatted(sign_text, prefix, body, fill, align, width, numeric)
+    length = sign_text.length + prefix.length + body.length
+    return sign_text + prefix + body if width <= length
+    count = width - length
+    align = numeric ? ">" : "<" if align.nil?
+    if align == "=" && numeric
+      return sign_text + prefix + fill * count + body
+    elsif align == "<"
+      return sign_text + prefix + body + fill * count
+    elsif align == "^"
+      left = count / 2
+      right = count - left
+      return fill * left + sign_text + prefix + body + fill * right
+    end
+    fill * count + sign_text + prefix + body
   end
 
   def self.format_value(value, spec)
     return str(value) if spec.nil? || spec == ""
-    if spec.end_with?("#x")
-      return "0x" + value.to_i.to_s(16)
-    elsif spec.end_with?("#X")
-      return "0X" + value.to_i.to_s(16).upcase
-    elsif spec.end_with?("#o")
-      return "0o" + value.to_i.to_s(8)
-    elsif spec.end_with?("#b")
-      return "0b" + value.to_i.to_s(2)
-    end
-    if spec.length > 2 && spec[0, 1] == "0"
-      type = spec[spec.length - 1, 1]
-      width = spec[1, spec.length - 2].to_i
-      text = ""
-      if type == "d" || type == "i"
-        text = value.to_i.to_s
-      elsif type == "x"
-        text = value.to_i.to_s(16)
-      elsif type == "X"
-        text = value.to_i.to_s(16).upcase
-      elsif type == "o"
-        text = value.to_i.to_s(8)
-      elsif type == "b"
-        text = value.to_i.to_s(2)
+    fill, align, sign, alternate, zero, width, grouping, precision, type =
+      parse_format_spec(spec)
+    if type == ""
+      if value.is_a?(Integer) || value == true || value == false
+        type = "d"
+      elsif value.is_a?(Float)
+        if precision
+          body = general_abs(value.abs, precision, alternate, false)
+        else
+          body = float_str(value.abs)
+        end
+        sign_text = ""
+        sign_text = "-" if value < 0
+        sign_text = "+" if sign_text == "" && sign == "+"
+        sign_text = " " if sign_text == "" && sign == " "
+        fill = "0" if zero && align.nil?
+        align = "=" if zero && align.nil?
+        return pad_formatted(sign_text, "", body, fill, align, width, true)
       else
-        return str(value)
+        type = "s"
       end
-      while text.length < width
-        text = "0" + text
+    end
+    if type == "s"
+      body = str(value)
+      body = body[0, precision] if precision && precision < body.length
+      fill = "0" if zero && align.nil?
+      return pad_formatted("", "", body, fill, align, width, false)
+    end
+    if type == "c"
+      if value.is_a?(Integer)
+        body = value.chr
+      else
+        body = value
       end
-      return text
+      fill = "0" if zero && align.nil?
+      return pad_formatted("", "", body, fill, align, width, false)
     end
-    if spec.include?(".")
-      precision = spec.split(".")[1].to_i
-      return fixed_float(value, precision)
-    elsif spec == "d" || spec == "i"
-      return value.to_i.to_s
-    elsif spec == "f"
-      return fixed_float(value, 6)
-    elsif spec == "s"
-      return str(value)
-    elsif spec == "x"
-      return value.to_i.to_s(16)
-    elsif spec == "X"
-      return value.to_i.to_s(16).upcase
-    elsif spec == "o"
-      return value.to_i.to_s(8)
-    elsif spec == "b"
-      return value.to_i.to_s(2)
+    numeric = false
+    negative = false
+    if value.is_a?(Float)
+      negative = (value < 0) || (value == 0 && (1.0 / value) < 0)
+      if value.nan?
+        negative = false
+      end
+    elsif value.is_a?(Integer)
+      negative = value < 0
+    elsif value == true || value == false
+      value = value ? 1 : 0
+      negative = false
     end
-    str(value)
+    sign_text = negative ? "-" : ""
+    sign_text = "+" if sign_text == "" && sign == "+"
+    sign_text = " " if sign_text == "" && sign == " "
+    prefix = ""
+    body = ""
+    if "bcdioxX".include?(type)
+      if value.is_a?(Float)
+        raise Py::ValueError, "Unknown format code '" + type + "' for object of type 'float'"
+      end
+      numeric = true
+      number = value.to_i.abs
+      if type == "d" || type == "i" || type == "u"
+        body = number.to_s
+      elsif type == "b"
+        body = number.to_s(2)
+        prefix = "0b" if alternate
+      elsif type == "o"
+        body = number.to_s(8)
+        prefix = "0o" if alternate
+      elsif type == "x"
+        body = number.to_s(16)
+        prefix = "0x" if alternate
+      elsif type == "X"
+        body = number.to_s(16).upcase
+        prefix = "0X" if alternate
+      elsif type == "c"
+        body = number.chr
+      end
+      body = add_grouping(body, grouping) if type == "d" || type == "i" || type == "u"
+    elsif "fFeEgGn%".include?(type)
+      numeric = true
+      magnitude = value.abs
+      if magnitude.is_a?(Integer)
+        magnitude = magnitude.to_f
+      end
+      if magnitude.nan? || magnitude == Float::INFINITY
+        body = magnitude.nan? ? "nan" : "inf"
+        if type == "F" || type == "E" || type == "G"
+          body = body.upcase
+        end
+      else
+        case type
+        when "f", "F"
+          body = fixed_abs(magnitude, precision.nil? ? 6 : precision)
+        when "e", "E"
+          body = scientific_abs(magnitude, precision.nil? ? 6 : precision, type == "E")
+        when "g", "G", "n"
+          body = general_abs(magnitude, precision.nil? ? 6 : precision, alternate, type == "G")
+        when "%"
+          body = fixed_abs(magnitude * 100.0, precision.nil? ? 6 : precision) + "%"
+        end
+        if alternate && (type == "f" || type == "F" || type == "e" || type == "E")
+          if !body.include?(".")
+            at = body.index("e")
+            if at.nil?
+              body += "."
+            else
+              body = body[0, at] + "." + body[at, body.length - at]
+            end
+          end
+        end
+      end
+      body = add_grouping(body, grouping) if grouping
+    else
+      body = str(value)
+    end
+    if zero && align.nil?
+      fill = "0"
+      align = "="
+    end
+    pad_formatted(sign_text, prefix, body, fill, align, width, numeric)
   end
 
   def self.print_(*args)
@@ -2184,7 +4467,7 @@ module Py
       return name == "min" ? values.min : values.max
     end
     if name == "round"
-      ndigits = kwargs.key?("ndigits") ? kwargs["ndigits"] : 0
+      ndigits = kwargs.key?("ndigits") ? kwargs["ndigits"] : (args.length > 1 ? args[1] : nil)
       return round(args[0], ndigits)
     end
     if name == "int"
@@ -2218,12 +4501,38 @@ module Py
   end
 
   def self.getattr(object, name, *default)
+    unless name.is_a?(String) && !name.is_a?(Py::Bytes)
+      raise Py::TypeError, "attribute name must be a string"
+    end
     begin
       getattr_required(object, name)
     rescue Py::AttributeError => error
       return default[0] unless default.empty?
       raise error
     end
+  end
+
+  def self.builtin_type_has_method?(type, name)
+    methods = case type
+    when String then ["capitalize", "casefold", "center", "count", "encode", "endswith",
+      "find", "format", "index", "isalnum", "isalpha", "isdecimal", "isdigit",
+      "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle",
+      "isupper", "join", "ljust", "lower", "lstrip", "partition", "replace",
+      "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
+      "splitlines", "startswith", "strip", "swapcase", "title", "translate",
+      "upper", "zfill"]
+    when Array then ["append", "clear", "copy", "count", "extend", "index",
+      "insert", "pop", "remove", "reverse", "sort"]
+    when Py::Dict then ["clear", "copy", "fromkeys", "get", "items", "keys",
+      "pop", "popitem", "setdefault", "update", "values"]
+    when Py::Bytes, Py::ByteArray then ["count", "decode", "endswith", "find",
+      "hex", "index", "isalnum", "isalpha", "isdigit", "islower", "isspace",
+      "isupper", "join", "ljust", "lower", "lstrip", "partition", "replace",
+      "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
+      "startswith", "strip", "upper", "zfill"]
+    else []
+    end
+    methods.include?(name)
   end
 
   def self.getattr_required(object, name)
@@ -2236,6 +4545,19 @@ module Py
     variable = ("@" + name).to_sym
     if !object.is_a?(Module) && object.instance_variable_defined?(variable)
       return object.instance_variable_get(variable)
+    end
+    if object.is_a?(Py::Bytes)
+      return Proc.new { |*parts| bytes_method(object, name, parts) }
+    end
+    if object.is_a?(Class) && builtin_type_has_method?(object, name) &&
+       !constant_name?(name)
+      if object.respond_to?(name)
+        return object.method(name)
+      end
+      return Proc.new { |*parts| nil }
+    end
+    if object.is_a?(String) && name == "format"
+      return Proc.new { |*parts| call_method(object, name, *parts) }
     end
     if object.respond_to?(name)
       method = object.method(name)
@@ -2285,6 +4607,20 @@ module Py
   end
 
   def self.setattr(object, name, value)
+    unless name.is_a?(String) && !name.is_a?(Py::Bytes)
+      raise Py::TypeError, "attribute name must be a string"
+    end
+    if object.is_a?(Class) &&
+       (object == Integer || object == Float || object == String ||
+        object == Array || object == Py::Dict || object == Py::Tuple ||
+        object == Py::Set || object == Py::Bytes || object == Py::ByteArray)
+      raise Py::TypeError, "cannot set attributes of built-in type"
+    end
+    if object.is_a?(Py::MemoryView) &&
+       (name == "itemsize" || name == "format" || name == "readonly" ||
+        name == "ndim")
+      raise Py::AttributeError, "readonly attribute"
+    end
     if object.is_a?(Method)
       raise Py::AttributeError, "'method' object has no attribute '" + name + "'"
     end
@@ -2354,11 +4690,16 @@ module Py
 
   def self.iterator(value)
     return value if value.is_a?(Enumerator)
+    return value.each if value.is_a?(Py::Bytes) || value.is_a?(Py::MemoryView)
     to_array(value).each
   end
 
   def self.iter(value)
     iterator(value)
+  end
+
+  def self.raise_name(name)
+    raise Py::NameError, "name '" + name + "' is not defined"
   end
 
   def self.input(prompt = "")
@@ -2385,12 +4726,24 @@ module Py
 
   def self.call(callable, args)
     return callable.new(*args) if callable.is_a?(Class)
-    callable.call(*args)
+    begin
+      callable.call(*args)
+    rescue PY2MRB_MATH_DOMAIN_ERROR => error
+      raise Py::ValueError, error.to_s
+    rescue RangeError => error
+      raise Py::OverflowError, error.to_s
+    end
   end
 
   def self.call_star(callable, args)
     return callable.new(*args) if callable.is_a?(Class)
-    callable.call(*args)
+    begin
+      callable.call(*args)
+    rescue PY2MRB_MATH_DOMAIN_ERROR => error
+      raise Py::ValueError, error.to_s
+    rescue RangeError => error
+      raise Py::OverflowError, error.to_s
+    end
   end
 
   def self.call_method_kw(object, name, args, kwargs)
@@ -2427,6 +4780,9 @@ module Py
       return kwargs["default"] if kwargs.key?("default")
       raise Py::KeyError, Py.repr(key)
     end
+    if object.is_a?(String) && name == "format"
+      return format_string(object, args, kwargs)
+    end
     return call_method(object, name, *args) if kwargs.length == 0
     object.send(name, *args)
   end
@@ -2435,7 +4791,18 @@ module Py
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
     end
-    if object.is_a?(String)
+    if object.is_a?(Integer) && name == "to_bytes"
+      length = args[0]
+      order = args.length > 1 ? args[1] : "big"
+      signed = args.length > 2 ? args[2] : false
+      if !signed && object < 0
+        raise Py::OverflowError, "can't convert negative int to unsigned"
+      end
+      return Py.int_to_binary(object, length, order == "big")
+    end
+    if object.is_a?(Py::Bytes)
+      return bytes_method(object, name, args)
+    elsif object.is_a?(String)
       return string_method(object, name, args)
     elsif object.is_a?(Array)
       return list_method(object, name, args)
@@ -2446,7 +4813,371 @@ module Py
     elsif object.is_a?(Py::Set)
       return set_method(object, name, args)
     end
-    object.send(name, *args)
+    begin
+      object.send(name, *args)
+    rescue PY2MRB_MATH_DOMAIN_ERROR => error
+      raise Py::ValueError, error.to_s
+    rescue RangeError => error
+      raise Py::OverflowError, error.to_s
+    end
+  end
+
+  def self.bytes_kind(value, data)
+    value.is_a?(Py::ByteArray) ? Py::ByteArray.new(data) : Py::Bytes.new(data)
+  end
+
+  def self.bytes_tuple(value, data)
+    Py::Tuple.new(data.map { |item| bytes_kind(value, item) })
+  end
+
+  def self.byte_trim(value, chars, left, right)
+    raw = String.new(value)
+    set = nil
+    if chars.nil?
+      set = nil
+    else
+      set = String.new(chars)
+    end
+    is_space = Proc.new { |byte| byte == 32 || (byte >= 9 && byte <= 13) }
+    in_set = Proc.new do |byte|
+      if set.nil?
+        is_space.call(byte)
+      else
+        set.include?(byte.chr)
+      end
+    end
+    start = 0
+    stop = raw.length
+    if left
+      while start < stop && in_set.call(raw.getbyte(start))
+        start += 1
+      end
+    end
+    if right
+      while stop > start && in_set.call(raw.getbyte(stop - 1))
+        stop -= 1
+      end
+    end
+    bytes_kind(value, raw[start, stop - start])
+  end
+
+  def self.bytes_sub(value, sub)
+    sub.is_a?(Py::Bytes) ? String.new(sub) : String.new(sub.to_s)
+  end
+
+  def self.bytes_split_whitespace(raw, maxsplit, reverse)
+    if reverse
+      parts = []
+      stop = raw.length
+      while stop > 0 && (maxsplit < 0 || parts.length < maxsplit)
+        stop -= 1 while stop > 0 && (raw.getbyte(stop - 1) == 32 || (raw.getbyte(stop - 1) >= 9 && raw.getbyte(stop - 1) <= 13))
+        break if stop <= 0
+        start = stop - 1
+        start -= 1 while start > 0 && !(raw.getbyte(start - 1) == 32 || (raw.getbyte(start - 1) >= 9 && raw.getbyte(start - 1) <= 13))
+        parts.unshift(raw[start, stop - start])
+        stop = start
+      end
+      if stop > 0
+        parts.unshift(raw[0, stop])
+      end
+      return parts
+    end
+    parts = []
+    index = 0
+    while index < raw.length && (maxsplit < 0 || parts.length < maxsplit)
+      index += 1 while index < raw.length && (raw.getbyte(index) == 32 || (raw.getbyte(index) >= 9 && raw.getbyte(index) <= 13))
+      break if index >= raw.length
+      start = index
+      index += 1 while index < raw.length && !(raw.getbyte(index) == 32 || (raw.getbyte(index) >= 9 && raw.getbyte(index) <= 13))
+      parts << raw[start, index - start]
+    end
+    if index < raw.length && (maxsplit < 0 || parts.length <= maxsplit)
+      index += 1 while index < raw.length && (raw.getbyte(index) == 32 || (raw.getbyte(index) >= 9 && raw.getbyte(index) <= 13))
+      parts << raw[index, raw.length - index] if index < raw.length
+    end
+    parts
+  end
+
+  def self.bytes_method(value, name, args)
+    raw = String.new(value)
+    case name
+    when "decode"
+      return raw
+    when "hex"
+      out = ""
+      index = 0
+      while index < raw.length
+        text = raw.getbyte(index).to_s(16)
+        out += (text.length < 2 ? "0" + text : text)
+        index += 1
+      end
+      return out
+    when "find", "index", "rfind", "rindex"
+      sub = bytes_sub(value, args[0])
+      start = args.length > 1 && !args[1].nil? ? args[1] : 0
+      stop = args.length > 2 && !args[2].nil? ? args[2] : raw.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += raw.length if start < 0
+      stop += raw.length if stop < 0
+      start = 0 if start < 0
+      start = raw.length if start > raw.length
+      stop = 0 if stop < 0
+      stop = raw.length if stop > raw.length
+      window = stop < start ? "" : raw[start, stop - start]
+      found = (name == "find" || name == "index") ? window.index(sub) : window.rindex(sub)
+      if found.nil?
+        return -1 if name == "find" || name == "rfind"
+        raise Py::ValueError, "subsection not found"
+      end
+      return found + start
+    when "count"
+      sub = bytes_sub(value, args[0])
+      start = args.length > 1 && !args[1].nil? ? args[1] : 0
+      stop = args.length > 2 && !args[2].nil? ? args[2] : raw.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += raw.length if start < 0
+      stop += raw.length if stop < 0
+      start = 0 if start < 0
+      stop = 0 if stop < 0
+      start = raw.length if start > raw.length
+      stop = raw.length if stop > raw.length
+      return 0 if stop < start
+      return stop - start + 1 if sub.length == 0
+      window = raw[start, stop - start]
+      count = 0
+      position = 0
+      while position <= window.length - sub.length
+        if window[position, sub.length] == sub
+          count += 1
+          position += sub.length
+        else
+          position += 1
+        end
+      end
+      return count
+    when "startswith", "endswith"
+      prefixes = args[0]
+      prefixes = Py.list(prefixes) if prefixes.is_a?(Py::Tuple)
+      prefixes = [prefixes] unless prefixes.is_a?(Array)
+      start = args.length > 1 ? args[1] : 0
+      stop = args.length > 2 ? args[2] : raw.length
+      start += raw.length if start < 0
+      stop += raw.length if stop < 0
+      window = raw[start, stop - start]
+      prefixes.each do |prefix|
+        text = bytes_sub(value, prefix)
+        return true if name == "startswith" ? window.start_with?(text) : window.end_with?(text)
+      end
+      return false
+    when "strip"
+      if !args.empty? && !args[0].nil? && !args[0].is_a?(Py::Bytes)
+        raise Py::TypeError, "a bytes-like object is required"
+      end
+      trimmed = byte_trim(value, args[0], true, true)
+      return String.new(trimmed) == raw ? value : trimmed
+    when "lstrip"
+      if !args.empty? && !args[0].nil? && !args[0].is_a?(Py::Bytes)
+        raise Py::TypeError, "a bytes-like object is required"
+      end
+      trimmed = byte_trim(value, args[0], true, false)
+      return String.new(trimmed) == raw ? value : trimmed
+    when "rstrip"
+      if !args.empty? && !args[0].nil? && !args[0].is_a?(Py::Bytes)
+        raise Py::TypeError, "a bytes-like object is required"
+      end
+      trimmed = byte_trim(value, args[0], false, true)
+      return String.new(trimmed) == raw ? value : trimmed
+    when "split", "rsplit"
+      separator = args.empty? || args[0].nil? ? nil : bytes_sub(value, args[0])
+      maxsplit = args.length > 1 ? args[1] : -1
+      parts = nil
+      if separator.nil?
+        parts = bytes_split_whitespace(raw, maxsplit, name == "rsplit")
+      else
+        if separator.length == 0
+          raise Py::ValueError, "empty separator"
+        end
+        if name == "split"
+          parts = []
+          position = 0
+          split_count = 0
+          while maxsplit < 0 || split_count < maxsplit
+            found = raw.index(separator, position)
+            break if found.nil?
+            parts << raw[position, found - position]
+            position = found + separator.length
+            split_count += 1
+          end
+          parts << raw[position, raw.length - position]
+        else
+          parts = []
+          stop = raw.length
+          split_count = 0
+          while maxsplit < 0 || split_count < maxsplit
+            found = raw.rindex(separator, stop - 1)
+            break if found.nil?
+            parts.unshift(raw[found + separator.length, stop - found - separator.length])
+            stop = found
+            split_count += 1
+          end
+          parts.unshift(raw[0, stop])
+        end
+      end
+      return Py.list(parts.map { |part| bytes_kind(value, part) })
+    when "replace"
+      old = bytes_sub(value, args[0])
+      replacement = bytes_sub(value, args[1])
+      count = args.length > 2 ? args[2] : -1
+      if count < 0
+        return bytes_kind(value, raw.gsub(old, replacement))
+      end
+      out = String.new(raw)
+      position = 0
+      done = 0
+      while done < count
+        found = out.index(old, position)
+        break if found.nil?
+        out = out[0, found] + replacement + out[found + old.length, out.length - found - old.length]
+        position = found + replacement.length
+        done += 1
+      end
+      return bytes_kind(value, out)
+    when "lower", "upper", "swapcase", "title", "capitalize"
+      out = ""
+      index = 0
+      word_start = true
+      while index < raw.length
+        byte = raw.getbyte(index)
+        case name
+        when "lower"
+          byte += 32 if byte >= 65 && byte <= 90
+        when "upper"
+          byte -= 32 if byte >= 97 && byte <= 122
+        when "swapcase"
+          if byte >= 65 && byte <= 90
+            byte += 32
+          elsif byte >= 97 && byte <= 122
+            byte -= 32
+          end
+        when "title", "capitalize"
+          if byte >= 65 && byte <= 90
+            byte += 32 if !word_start || name == "capitalize"
+          elsif byte >= 97 && byte <= 122
+            byte -= 32 if word_start
+          end
+          word_start = !((byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || (byte >= 48 && byte <= 57))
+        end
+        out += byte.chr
+        index += 1
+      end
+      return bytes_kind(value, out)
+    when "isalpha", "isdigit", "isspace", "isupper", "islower", "isalnum"
+      return false if raw.length == 0
+      cased = false
+      index = 0
+      while index < raw.length
+        byte = raw.getbyte(index)
+        alpha = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        digit = byte >= 48 && byte <= 57
+        space = byte == 32 || (byte >= 9 && byte <= 13)
+        case name
+        when "isalpha"
+          return false unless alpha
+        when "isdigit"
+          return false unless digit
+        when "isspace"
+          return false unless space
+        when "isalnum"
+          return false unless alpha || digit
+        when "isupper"
+          return false if byte >= 97 && byte <= 122
+          cased = true if byte >= 65 && byte <= 90
+        when "islower"
+          return false if byte >= 65 && byte <= 90
+          cased = true if byte >= 97 && byte <= 122
+        end
+        index += 1
+      end
+      return false if (name == "isupper" || name == "islower") && !cased
+      return true
+    when "join"
+      parts = args[0]
+      return bytes_kind(value, parts.map { |part| String.new(part) }.join(raw))
+    when "partition", "rpartition"
+      raise Py::TypeError, "partition() takes exactly one argument" if args.empty?
+      separator = bytes_sub(value, args[0])
+      raise Py::ValueError, "empty separator" if separator.length == 0
+      position = name == "partition" ? raw.index(separator) : raw.rindex(separator)
+      if position.nil?
+        if name == "partition"
+          return Py.tuple([bytes_kind(value, raw), bytes_kind(value, ""), bytes_kind(value, "")])
+        end
+        return Py.tuple([bytes_kind(value, ""), bytes_kind(value, ""), bytes_kind(value, raw)])
+      end
+      left = raw[0, position]
+      right = raw[position + separator.length, raw.length - position - separator.length]
+      return Py.tuple([bytes_kind(value, left), bytes_kind(value, separator), bytes_kind(value, right)])
+    when "center", "ljust", "rjust"
+      width = args[0]
+      fill = args.length > 1 ? String.new(args[1]) : " "
+      text = name == "center" ? raw.center(width, fill) : (name == "ljust" ? raw.ljust(width, fill) : raw.rjust(width, fill))
+      return bytes_kind(value, text)
+    when "zfill"
+      width = args[0]
+      return bytes_kind(value, raw.rjust(width, "0"))
+    when "append", "extend", "insert", "pop", "remove", "clear", "reverse"
+      unless value.is_a?(Py::ByteArray)
+        raise Py::AttributeError, "'bytes' object has no attribute '" + name + "'"
+      end
+      return value.send(name, *args)
+    when "copy"
+      return bytes_kind(value, raw)
+    else
+      begin
+        return raw.send(name, *args)
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::AttributeError, error.to_s
+      end
+    end
+  end
+
+  def self.string_split_whitespace(value, maxsplit, reverse)
+    if reverse
+      parts = []
+      stop = value.length
+      while stop > 0 && (maxsplit < 0 || parts.length < maxsplit)
+        stop -= 1 while stop > 0 && (value.getbyte(stop - 1) == 32 || (value.getbyte(stop - 1) >= 9 && value.getbyte(stop - 1) <= 13))
+        break if stop <= 0
+        start = stop - 1
+        start -= 1 while start > 0 && !(value.getbyte(start - 1) == 32 || (value.getbyte(start - 1) >= 9 && value.getbyte(start - 1) <= 13))
+        parts.unshift(value[start, stop - start])
+        stop = start
+      end
+      parts.unshift(value[0, stop]) if stop > 0
+      return parts
+    end
+    parts = []
+    index = 0
+    while index < value.length && (maxsplit < 0 || parts.length < maxsplit)
+      index += 1 while index < value.length && (value.getbyte(index) == 32 || (value.getbyte(index) >= 9 && value.getbyte(index) <= 13))
+      break if index >= value.length
+      start = index
+      index += 1 while index < value.length && !(value.getbyte(index) == 32 || (value.getbyte(index) >= 9 && value.getbyte(index) <= 13))
+      parts << value[start, index - start]
+    end
+    if index < value.length && (maxsplit < 0 || parts.length <= maxsplit)
+      index += 1 while index < value.length && (value.getbyte(index) == 32 || (value.getbyte(index) >= 9 && value.getbyte(index) <= 13))
+      parts << value[index, value.length - index] if index < value.length
+    end
+    parts
   end
 
   def self.string_method(value, name, args)
@@ -2455,38 +5186,137 @@ module Py
       value.upcase
     when "lower"
       value.downcase
-    when "strip"
-      value.strip
-    when "lstrip"
-      value.lstrip
-    when "rstrip"
-      value.rstrip
-    when "split"
-      args.empty? ? value.split : value.split(args[0])
-    when "rsplit"
-      args.empty? ? value.split : value.split(args[0])
+    when "strip", "lstrip", "rstrip"
+      chars = args.empty? ? nil : args[0]
+      if !chars.nil? && (!chars.is_a?(String) || chars.is_a?(Py::Bytes))
+        raise Py::TypeError, "strip arg must be None or str"
+      end
+      set = chars.nil? ? nil : String.new(chars)
+      start = 0
+      stop = value.length
+      is_space = Proc.new { |byte| byte == 32 || (byte >= 9 && byte <= 13) }
+      in_set = Proc.new do |byte|
+        set.nil? ? is_space.call(byte) : set.include?(byte.chr)
+      end
+      if name != "rstrip"
+        while start < stop && in_set.call(value.getbyte(start))
+          start += 1
+        end
+      end
+      if name != "lstrip"
+        while stop > start && in_set.call(value.getbyte(stop - 1))
+          stop -= 1
+        end
+      end
+      trimmed = value[start, stop - start]
+      return value if trimmed == value
+      trimmed
+    when "split", "rsplit"
+      if !args.empty? && !args[0].nil? &&
+         (!args[0].is_a?(String) || args[0].is_a?(Py::Bytes))
+        raise Py::TypeError, "separator must be None or str"
+      end
+      separator = args.empty? || args[0].nil? ? nil : String.new(args[0])
+      maxsplit = args.length > 1 ? args[1] : -1
+      parts = nil
+      if separator.nil?
+        parts = string_split_whitespace(value, maxsplit, name == "rsplit")
+      else
+        raise Py::ValueError, "empty separator" if separator.length == 0
+        if name == "split"
+          parts = []
+          position = 0
+          split_count = 0
+          while maxsplit < 0 || split_count < maxsplit
+            found = value.index(separator, position)
+            break if found.nil?
+            parts << value[position, found - position]
+            position = found + separator.length
+            split_count += 1
+          end
+          parts << value[position, value.length - position]
+        else
+          parts = []
+          stop = value.length
+          split_count = 0
+          while maxsplit < 0 || split_count < maxsplit
+            found = value.rindex(separator, stop - 1)
+            break if found.nil?
+            parts.unshift(value[found + separator.length, stop - found - separator.length])
+            stop = found
+            split_count += 1
+          end
+          parts.unshift(value[0, stop])
+        end
+      end
+      parts
     when "splitlines"
       value.split("\n")
     when "join"
       args[0].map { |item| str(item) }.join(value)
-    when "startswith"
-      value.start_with?(args[0])
-    when "endswith"
-      value.end_with?(args[0])
-    when "find"
-      value.index(args[0]).nil? ? -1 : value.index(args[0])
-    when "rfind"
-      value.rindex(args[0]).nil? ? -1 : value.rindex(args[0])
-    when "index"
-      index = value.index(args[0])
-      raise Py::ValueError, "substring not found" if index.nil?
-      index
+    when "startswith", "endswith"
+      prefixes = args[0]
+      prefixes = Py.list(prefixes) if prefixes.is_a?(Py::Tuple)
+      prefixes = [prefixes] unless prefixes.is_a?(Array)
+      start = args.length > 1 && !args[1].nil? ? args[1] : 0
+      stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += value.length if start < 0
+      stop += value.length if stop < 0
+      start = 0 if start < 0
+      start = value.length if start > value.length
+      stop = 0 if stop < 0
+      stop = value.length if stop > value.length
+      window = stop < start ? "" : value[start, stop - start]
+      prefixes.each do |prefix|
+        return true if name == "startswith" ? window.start_with?(prefix) : window.end_with?(prefix)
+      end
+      false
+    when "find", "rfind", "index", "rindex"
+      needle = args[0]
+      start = args.length > 1 && !args[1].nil? ? args[1] : 0
+      stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += value.length if start < 0
+      stop += value.length if stop < 0
+      start = 0 if start < 0
+      start = value.length if start > value.length
+      stop = 0 if stop < 0
+      stop = value.length if stop > value.length
+      window = stop < start ? "" : value[start, stop - start]
+      found = (name == "find" || name == "index") ? window.index(needle) : window.rindex(needle)
+      if found.nil?
+        return -1 if name == "find" || name == "rfind"
+        raise Py::ValueError, "substring not found"
+      end
+      found + start
     when "count"
       needle = args[0]
+      start = args.length > 1 && !args[1].nil? ? args[1] : 0
+      stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += value.length if start < 0
+      stop += value.length if stop < 0
+      start = 0 if start < 0
+      start = value.length if start > value.length
+      stop = 0 if stop < 0
+      stop = value.length if stop > value.length
+      return 0 if stop < start
+      return stop - start + 1 if needle.length == 0
+      window = value[start, stop - start]
       count = 0
       index = 0
-      while index <= value.length - needle.length
-        if value[index, needle.length] == needle
+      while index <= window.length - needle.length
+        if window[index, needle.length] == needle
           count += 1
           index += needle.length
         else
@@ -2517,21 +5347,146 @@ module Py
     end
   end
 
-  def self.format_string(format, args)
-    out = format
-    index = 0
-    while out.include?("{}")
-      break if index >= args.length
-      out = out.sub("{}", str(args[index]))
-      index += 1
+  def self.resolve_format_field(content, args, kwargs, auto)
+    if content == ""
+      index = auto[0]
+      auto[0] += 1
+      return args[index]
     end
+    split = content.length
     index = 0
-    while index < args.length
-      token = "{" + index.to_s + "}"
-      while out.include?(token)
-        out = out.sub(token, str(args[index]))
+    while index < content.length
+      ch = content[index, 1]
+      if ch == "." || ch == "["
+        split = index
+        break
       end
       index += 1
+    end
+    root = content[0, split]
+    value = nil
+    if root.length > 0 && spec_digit?(root[0, 1])
+      value = args[root.to_i]
+    elsif kwargs && kwargs.key?(root)
+      value = kwargs[root]
+    elsif root == ""
+      value = args[auto[0]]
+      auto[0] += 1
+    else
+      raise Py::KeyError, root
+    end
+    index = split
+    while index < content.length
+      ch = content[index, 1]
+      if ch == "."
+        index += 1
+        start = index
+        while index < content.length && content[index, 1] != "." && content[index, 1] != "["
+          index += 1
+        end
+        name = content[start, index - start]
+        value = getattr(value, name)
+      elsif ch == "["
+        close = content.index("]", index)
+        key = content[index + 1, close - index - 1]
+        if key.length >= 2 && (key[0, 1] == "'" || key[0, 1] == "\"")
+          key = key[1, key.length - 2]
+        elsif key.length > 0 && spec_digit?(key[0, 1])
+          key = key.to_i
+        end
+        value = getitem(value, key)
+        index = close + 1
+      else
+        index += 1
+      end
+    end
+    value
+  end
+
+  def self.expand_format_spec(spec, args, kwargs, auto)
+    if !spec.include?("{")
+      return spec
+    end
+    out = ""
+    index = 0
+    while index < spec.length
+      if spec[index, 1] == "{"
+        close = spec.index("}", index)
+        field = spec[index + 1, close - index - 1]
+        out += str(resolve_format_field(field, args, kwargs, auto))
+        index = close + 1
+      else
+        out += spec[index, 1]
+        index += 1
+      end
+    end
+    out
+  end
+
+  def self.format_string(format, args, kwargs = nil)
+    out = ""
+    index = 0
+    auto = [0]
+    length = format.length
+    while index < length
+      ch = format[index, 1]
+      if ch == "{"
+        if index + 1 < length && format[index + 1, 1] == "{"
+          out += "{"
+          index += 2
+          next
+        end
+        depth = 1
+        close = index + 1
+        while close < length && depth > 0
+          current = format[close, 1]
+          if current == "{"
+            depth += 1
+          elsif current == "}"
+            depth -= 1
+            break if depth == 0
+          end
+          close += 1
+        end
+        content = format[index + 1, close - index - 1]
+        index = close + 1
+        conversion = nil
+        colon = content.index(":")
+        spec = ""
+        if colon
+          spec = content[colon + 1, content.length - colon - 1]
+          content = content[0, colon]
+        end
+        bang = content.index("!")
+        if bang
+          conversion = content[bang + 1, 1]
+          content = content[0, bang]
+        end
+        value = resolve_format_field(content, args, kwargs, auto)
+        spec = expand_format_spec(spec, args, kwargs, auto)
+        if conversion == "r"
+          text = repr(value)
+          text = text[0, spec.to_i] if spec.length > 0 && spec_digit?(spec[0, 1])
+        elsif conversion == "a"
+          text = ascii(value)
+        elsif conversion == "s"
+          text = str(value)
+        else
+          text = format_value(value, spec)
+        end
+        out += text
+      elsif ch == "}"
+        if index + 1 < length && format[index + 1, 1] == "}"
+          out += "}"
+          index += 2
+        else
+          out += "}"
+          index += 1
+        end
+      else
+        out += ch
+        index += 1
+      end
     end
     out
   end
@@ -2562,7 +5517,11 @@ module Py
       value.concat(args[0])
       nil
     when "insert"
-      value.insert(args[0], args[1])
+      position = args[0]
+      position += value.length if position < 0
+      position = 0 if position < 0
+      position = value.length if position > value.length
+      value.insert(position, args[1])
       nil
     when "pop"
       index = args.empty? ? value.length - 1 : args[0]
@@ -2572,7 +5531,26 @@ module Py
       value.delete(args[0])
       nil
     when "index"
-      index = value.index(args[0])
+      needle = args[0]
+      start = args.length > 1 ? args[1] : 0
+      stop = args.length > 2 ? args[2] : value.length
+      start = 1 if start == true
+      start = 0 if start == false
+      stop = 1 if stop == true
+      stop = 0 if stop == false
+      start += value.length if start < 0
+      stop += value.length if stop < 0
+      start = 0 if start < 0
+      stop = value.length if stop > value.length
+      index = nil
+      position = start
+      while position < stop
+        if Py.eq(value[position], needle)
+          index = position
+          break
+        end
+        position += 1
+      end
       raise Py::ValueError, "value is not in list" if index.nil?
       index
     when "count"
@@ -2581,7 +5559,13 @@ module Py
       value.reverse!
       nil
     when "sort"
-      value.sort!
+      begin
+        value.sort! { |a, b| Py.compare(a, b) }
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, error.to_s
+      end
       nil
     when "clear"
       value.clear
@@ -2639,6 +5623,10 @@ module Py
 
   def self.set_method(value, name, args)
     case name
+    when "union", "intersection", "difference", "symmetric_difference"
+      result = value
+      args.each { |arg| result = result.send(name, arg) }
+      return result
     when "add"
       value.add(args[0])
     when "discard"
@@ -2655,7 +5643,16 @@ module Py
   end
 
   def self.sorted(value, reverse = false)
-    result = to_array(value).sort
+    unless reverse == true || reverse == false
+      raise Py::TypeError, "sorted() takes 1 positional argument"
+    end
+    begin
+      result = to_array(value).sort { |a, b| compare(a, b) }
+    rescue Py::Exception => error
+      raise error
+    rescue => error
+      raise Py::TypeError, error.to_s
+    end
     result.reverse! if reverse
     result
   end
@@ -2682,28 +5679,42 @@ module Py
     unless numeric_pair?(a, b)
       raise Py::TypeError, "unsupported operand type(s) for divmod"
     end
+    if a.is_a?(Float) || b.is_a?(Float)
+      parts = float_divmod(num(a).to_f, num(b).to_f)
+      return Py.tuple([parts[0], parts[1]])
+    end
     Py.tuple([floordiv(a, b), mod(a, b)])
   end
 
-  def self.round(value, ndigits = 0)
-    if ndigits.nil? || ndigits == 0
-      return value.round if value.is_a?(Integer)
-      floor = value.floor
-      diff = value - floor
-      if diff < 0.5
-        return floor
-      elsif diff > 0.5
-        return floor + 1
-      else
-        return floor % 2 == 0 ? floor : floor + 1
-      end
+  def self.round_to_integer(value)
+    floor = value.floor
+    diff = value - floor
+    if diff < 0.5
+      floor
+    elsif diff > 0.5
+      floor + 1
+    else
+      floor % 2 == 0 ? floor : floor + 1
+    end
+  end
+
+  def self.round(value, ndigits = nil)
+    if ndigits.nil?
+      return value if value.is_a?(Integer)
+      raise Py::ValueError, "cannot convert float NaN to integer" if value.is_a?(Float) && value.nan?
+      raise Py::OverflowError, "cannot convert float infinity to integer" if value.is_a?(Float) && value.infinite?
+      return round_to_integer(value)
+    end
+    return value if value.is_a?(Integer)
+    if value.is_a?(Float)
+      return value if value.nan? || value.infinite?
     end
     if ndigits < 0
       scale = 10 ** (-ndigits)
-      return round(value.to_f / scale, 0) * scale
+      return round_to_integer(value.to_f / scale) * scale.to_f
     end
     scale = 10 ** ndigits
-    round(value.to_f * scale, 0) / scale.to_f
+    round_to_integer(value.to_f * scale) / scale.to_f
   end
 
   def self.chr(value)
@@ -2786,6 +5797,16 @@ module Py
     if value.is_a?(Method)
       return value.receiver.object_id ^ value.name.hash
     end
+    if value.is_a?(Float)
+      return 0 if value.nan?
+      return 314159 if value == Float::INFINITY
+      return -314159 if value == -Float::INFINITY
+      return 0 if value == 0.0
+      if value == value.to_i
+        return value.to_i
+      end
+      return value.hash
+    end
     value.hash
   end
 
@@ -2794,6 +5815,7 @@ module Py
   end
 
   def self.type(value)
+    return Py::Bool if value == true || value == false
     value.class
   end
 

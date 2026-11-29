@@ -261,22 +261,23 @@ func collectGlobalStmt(info *programInfo, stmt ast.Stmt) {
 var unavailableNames = map[string]bool{
 	"eval": true, "exec": true, "compile": true, "globals": true,
 	"locals": true, "vars": true, "__import__": true, "breakpoint": true,
-	"bytes": true, "bytearray": true, "memoryview": true, "complex": true,
-	"frozenset": true, "help": true, "exit": true, "quit": true,
+	"complex": true,
+	"help":    true, "exit": true, "quit": true,
 }
 
 var exceptionNames = map[string]bool{
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
-	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
+	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "TypeError": true, "ValueError": true,
+	"StopIteration": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
 }
 
 var builtins = map[string]bool{
 	"abs": true, "all": true, "any": true, "bin": true, "bool": true,
 	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
 	"enumerate": true, "filter": true, "float": true, "format": true,
+	"bytes": true, "bytearray": true, "frozenset": true, "memoryview": true,
 	"delattr": true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
 	"input": true, "int": true, "isinstance": true, "issubclass": true,
 	"iter": true, "len": true, "list": true, "map": true, "max": true,
@@ -286,10 +287,10 @@ var builtins = map[string]bool{
 	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
 	"zip":           true,
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
-	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
+	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "TypeError": true, "ValueError": true,
+	"StopIteration": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
 }
 
 var rubyKeywords = map[string]bool{
@@ -354,6 +355,12 @@ func rubyName(name string) string {
 		return "**"
 	case "__call__":
 		return "call"
+	case "__float__":
+		return "to_f"
+	case "__int__":
+		return "to_i"
+	case "__index__":
+		return "to_i"
 	}
 	if rubyKeywords[name] {
 		return "py_" + name

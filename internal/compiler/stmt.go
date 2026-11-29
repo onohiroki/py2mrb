@@ -205,6 +205,7 @@ func (c *Compiler) compileAugAssign(s *scope, e *ast.AugAssign) {
 		c.failNode(e, "unsupported augmented operator %s", e.Op)
 		return
 	}
+	method = "i" + method
 	if name, ok := e.Target.(*ast.Name); ok {
 		current := s.alloc(1)
 		c.compileName(s, name.Id, current)

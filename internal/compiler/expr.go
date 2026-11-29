@@ -133,6 +133,10 @@ func (c *Compiler) compileConstant(s *scope, e *ast.Constant, dst int) {
 		s.emit(bytecode.OpLOADL, uint32(dst), uint32(index))
 	case string:
 		c.compileStringLiteral(s, dst, v)
+	case []byte:
+		literal := s.alloc(1)
+		c.compileStringLiteral(s, literal, string(v))
+		c.emitPyCall(s, "bytes_literal", []int{literal}, dst)
 	default:
 		c.failNode(e, "unsupported literal %T", e.Value)
 	}
@@ -175,6 +179,13 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 			c.compileBuiltinValue(s, name, dst)
 			return
 		}
+		if s.kind == scopeTop && !s.info.globals[name] &&
+			!s.info.funcs[name] && !s.info.classes[name] {
+			label := s.alloc(1)
+			c.compileStringLiteral(s, label, name)
+			c.emitPyCall(s, "raise_name", []int{label}, dst)
+			return
+		}
 		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
 		return
 	}
@@ -213,6 +224,26 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		return
 	case "object":
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("Object"))
+		s.emitMove(dst, base)
+		return
+	case "bytes":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Bytes"))
+		s.emitMove(dst, base)
+		return
+	case "bytearray":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("ByteArray"))
+		s.emitMove(dst, base)
+		return
+	case "frozenset":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("FrozenSet"))
+		s.emitMove(dst, base)
+		return
+	case "memoryview":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("MemoryView"))
 		s.emitMove(dst, base)
 		return
 	case "dict", "tuple", "set", "bool":
