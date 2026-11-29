@@ -180,7 +180,7 @@ The current compiler implements:
 | Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |
 | Generators | generator functions with `yield`/`yield from`; generator expressions are eager iterators |
 | Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
-| Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `traceback`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
+| Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `re`, `traceback`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
 Deferred: `yield from` delegation edge cases, match rest/positional-class

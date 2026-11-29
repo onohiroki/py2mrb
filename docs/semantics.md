@@ -273,6 +273,10 @@ Rules:
   Unicode case mapping may differ from the host Ruby version in rare cases.
 - `bytes` methods such as `decode`, `hex`, `find`, `split`, `strip`, and
   `replace` are implemented; `str.encode` remains deferred.
+- `re` provides a pure-Ruby subset: literals, classes, anchors, groups,
+  alternation, `*`/`+`/`?`/`{m,n}`, `match`, `search`, `fullmatch`,
+  `findall`, `finditer`, `sub`, and `split`. Lookarounds, named groups, and
+  advanced Unicode classes remain deferred.
 - t-strings (PEP 750) are Python 3.14-only and rejected by the v0.1 grammar
   target.
 

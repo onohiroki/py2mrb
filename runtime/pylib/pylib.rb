@@ -2412,6 +2412,8 @@ module Py
       ::DatetimeModule
     when "traceback"
       ::TracebackModule
+    when "re"
+      ::ReModule
     when "builtins"
       Py::Builtins
     when "unittest"
@@ -4036,6 +4038,8 @@ module Py
       return cls.instance_variable_get(:@__name__).to_s
     end
     return "date" if cls == PyDate
+    return "re.Pattern" if cls == RePatternObject
+    return "re.Match" if cls == ReMatchObject
     return "generator" if cls == PyGenerator
     return "datetime" if cls == PyDatetime
     return "timedelta" if cls == PyTimedelta
@@ -8260,6 +8264,622 @@ module TracebackModule
   def self.clear_frames
     PyCall.frames.clear
     nil
+  end
+end
+
+class ReError < Py::ValueError; end
+
+class ReNode
+  attr_reader :kind, :value, :children, :min, :max, :greedy, :capture
+
+  def initialize(kind, value = nil, children = nil, min = 0, max = nil, greedy = true, capture = nil)
+    @kind = kind
+    @value = value
+    @children = children || []
+    @min = min
+    @max = max
+    @greedy = greedy
+    @capture = capture
+  end
+end
+
+class ReParser
+  def initialize(pattern, flags = 0)
+    @pattern = pattern
+    @flags = flags
+    @pos = 0
+    @groups = 0
+    @ignore_case = (flags & 2) != 0
+  end
+
+  def groups
+    @groups
+  end
+
+  def parse
+    node = parse_alt
+    raise ReError, "unbalanced parenthesis" if @pos < @pattern.length
+    node
+  end
+
+  def parse_alt
+    options = [parse_sequence]
+    while @pos < @pattern.length && @pattern[@pos, 1] == "|"
+      @pos += 1
+      options << parse_sequence
+    end
+    options.length == 1 ? options[0] : ReNode.new(:alt, nil, options)
+  end
+
+  def parse_sequence
+    nodes = []
+    while @pos < @pattern.length
+      ch = @pattern[@pos, 1]
+      break if ch == "|" || ch == ")"
+      nodes << parse_atom
+    end
+    ReNode.new(:seq, nil, nodes)
+  end
+
+  def parse_atom
+    ch = @pattern[@pos, 1]
+    node = nil
+    if ch == "("
+      @pos += 1
+      capturing = true
+      if @pattern[@pos, 2] == "?:"
+        capturing = false
+        @pos += 2
+      end
+      if capturing
+        @groups += 1
+        capture = @groups
+      end
+      inner = parse_alt
+      raise ReError, "unbalanced parenthesis" unless @pattern[@pos, 1] == ")"
+      @pos += 1
+      node = ReNode.new(:group, nil, [inner], 0, nil, true, capture)
+    elsif ch == "["
+      node = parse_class
+    elsif ch == "."
+      @pos += 1
+      node = ReNode.new(:dot)
+    elsif ch == "^"
+      @pos += 1
+      node = ReNode.new(:start)
+    elsif ch == "$"
+      @pos += 1
+      node = ReNode.new(:end)
+    elsif ch == "\\"
+      node = parse_escape
+    else
+      @pos += 1
+      node = ReNode.new(:literal, ch)
+    end
+    parse_quantifier(node)
+  end
+
+  def parse_escape
+    @pos += 1
+    ch = @pattern[@pos, 1]
+    @pos += 1
+    if ch == "d" || ch == "D" || ch == "w" || ch == "W" || ch == "s" || ch == "S"
+      return ReNode.new(:class, [ch])
+    end
+    if ch == "n"
+      ch = "\n"
+    elsif ch == "t"
+      ch = "\t"
+    elsif ch == "r"
+      ch = "\r"
+    elsif ch == "b"
+      return ReNode.new(:boundary)
+    end
+    ReNode.new(:literal, ch)
+  end
+
+  def parse_class
+    @pos += 1
+    negated = false
+    if @pattern[@pos, 1] == "^"
+      negated = true
+      @pos += 1
+    end
+    ranges = []
+    chars = []
+    while @pos < @pattern.length
+      ch = @pattern[@pos, 1]
+      if ch == "]"
+        @pos += 1
+        return ReNode.new(:charclass, [negated, ranges, chars])
+      elsif ch == "\\"
+        @pos += 1
+        esc = @pattern[@pos, 1]
+        @pos += 1
+        if ["d", "D", "w", "W", "s", "S"].include?(esc)
+          chars << esc
+        else
+          chars << esc
+        end
+      else
+        if @pattern[@pos + 1, 1] == "-" && @pattern[@pos + 2, 1] != "]"
+          low = ch
+          high = @pattern[@pos + 2, 1]
+          ranges << [low, high]
+          @pos += 3
+        else
+          chars << ch
+          @pos += 1
+        end
+      end
+    end
+    raise ReError, "unterminated character set"
+  end
+
+  def parse_quantifier(node)
+    ch = @pattern[@pos, 1]
+    min = nil
+    max = nil
+    if ch == "*"
+      min = 0
+      max = nil
+      @pos += 1
+    elsif ch == "+"
+      min = 1
+      max = nil
+      @pos += 1
+    elsif ch == "?"
+      min = 0
+      max = 1
+      @pos += 1
+    elsif ch == "{"
+      close = @pattern.index("}", @pos)
+      if close
+        body = @pattern[@pos + 1, close - @pos - 1]
+        parts = body.split(",")
+        min = parts[0].to_i
+        max = parts.length > 1 ? (parts[1] == "" ? nil : parts[1].to_i) : min
+        @pos = close + 1
+      end
+    end
+    return node if min.nil?
+    greedy = true
+    if @pattern[@pos, 1] == "?"
+      greedy = false
+      @pos += 1
+    end
+    ReNode.new(:repeat, nil, [node], min, max, greedy)
+  end
+end
+
+class ReMatchObject
+  attr_reader :string, :pattern, :captures
+
+  def initialize(string, pattern, captures)
+    @string = string
+    @pattern = pattern
+    @captures = captures
+  end
+
+  def group(index = 0)
+    item = @captures[index]
+    return nil if item.nil?
+    @string[item[0], item[1] - item[0]]
+  end
+
+  def groups
+    result = []
+    index = 1
+    while index < @captures.length
+      result << group(index)
+      index += 1
+    end
+    Py.tuple(result)
+  end
+
+  def groupdict
+    Py::Dict.new
+  end
+
+  def start(index = 0)
+    item = @captures[index]
+    item.nil? ? -1 : item[0]
+  end
+
+  def end(index = 0)
+    item = @captures[index]
+    item.nil? ? -1 : item[1]
+  end
+
+  def span(index = 0)
+    Py.tuple([start(index), self.end(index)])
+  end
+
+  def [](index)
+    group(index)
+  end
+
+  def to_s
+    group(0)
+  end
+end
+
+class RePatternObject
+  attr_reader :pattern, :flags
+
+  def initialize(pattern, flags = 0)
+    @pattern = pattern
+    @flags = flags
+    @root = ReParser.new(pattern, flags).parse
+  end
+
+  def match(text, pos = 0)
+    string = Py.str(text)
+    states = Matcher.new(@pattern, @root, string, flags).match_at(pos)
+    states.empty? ? nil : ReMatchObject.new(string, self, states[0][1])
+  end
+
+  def search(text, pos = 0)
+    string = Py.str(text)
+    matcher = Matcher.new(@pattern, @root, string, @flags)
+    start = pos
+    while start <= string.length
+      states = matcher.match_at(start)
+      return ReMatchObject.new(string, self, states[0][1]) unless states.empty?
+      start += 1
+    end
+    nil
+  end
+
+  def fullmatch(text, pos = 0)
+    string = Py.str(text)
+    matcher = Matcher.new(@pattern, @root, string, @flags)
+    states = matcher.match_at(pos)
+    states.each { |state| return ReMatchObject.new(string, self, state[1]) if state[0] == string.length }
+    nil
+  end
+
+  def finditer(text, pos = 0)
+    string = Py.str(text)
+    matcher = Matcher.new(@pattern, @root, string, @flags)
+    result = []
+    start = pos
+    while start <= string.length
+      found = false
+      while start <= string.length
+        states = matcher.match_at(start)
+        if !states.empty?
+          state = states[0]
+          result << ReMatchObject.new(string, self, state[1])
+          start = state[0] > start ? state[0] : start + 1
+          found = true
+          break
+        end
+        start += 1
+      end
+      break unless found
+    end
+    result.each
+  end
+
+  def findall(text, pos = 0)
+    result = []
+    finditer(text, pos).each do |match|
+      if match.captures.length > 1
+        values = []
+        index = 1
+        while index < match.captures.length
+          values << match.group(index)
+          index += 1
+        end
+        result << (values.length == 1 ? values[0] : Py.tuple(values))
+      else
+        result << match.group(0)
+      end
+    end
+    result
+  end
+
+  def split(text, maxsplit = 0)
+    string = Py.str(text)
+    parts = []
+    last = 0
+    count = 0
+    finditer(string).each do |match|
+      break if maxsplit > 0 && count >= maxsplit
+      parts << string[last, match.start(0) - last]
+      if match.captures.length > 1
+        index = 1
+        while index < match.captures.length
+          parts << match.group(index)
+          index += 1
+        end
+      end
+      last = match.end(0)
+      count += 1
+    end
+    parts << string[last, string.length - last]
+    parts
+  end
+
+  def sub(replacement, text, count = 0)
+    string = Py.str(text)
+    out = ""
+    last = 0
+    done = 0
+    finditer(string).each do |match|
+      break if count > 0 && done >= count
+      out += string[last, match.start(0) - last]
+      if replacement.is_a?(Proc) || replacement.is_a?(Method)
+        out += Py.str(PyCall.call(replacement, [match], Py::Dict.new))
+      else
+        value = Py.str(replacement)
+        value = value.gsub("\\1", match.group(1).to_s) if match.captures.length > 1
+        out += value
+      end
+      last = match.end(0)
+      done += 1
+    end
+    out + string[last, string.length - last]
+  end
+end
+
+class Matcher
+  def initialize(pattern, root, string, flags)
+    @pattern = pattern
+    @root = root
+    @string = string
+    @flags = flags
+    @ignore_case = (flags & 2) != 0
+  end
+
+  def match_at(start)
+    states = match_node(@root, start, initial_captures(start))
+    states.each do |state|
+      captures = state[1].dup
+      captures[0] = [start, state[0]]
+      state[1] = captures
+    end
+    states
+  end
+
+  def initial_captures(start)
+    captures = [[start, start]]
+    count = group_count(@root)
+    index = 0
+    while index < count
+      captures << nil
+      index += 1
+    end
+    captures
+  end
+
+  def group_count(node)
+    count = 0
+    if node.kind == :group && !node.capture.nil?
+      count += 1
+    end
+    node.children.each { |child| count += group_count(child) }
+    count
+  end
+
+  def match_node(node, pos, captures)
+    case node.kind
+    when :seq
+      states = [[pos, captures]]
+      node.children.each do |child|
+        next_states = []
+        states.each do |state|
+          match_node(child, state[0], state[1]).each { |result| next_states << result }
+        end
+        states = next_states
+        break if states.empty?
+      end
+      states
+    when :alt
+      results = []
+      node.children.each { |child| results.concat(match_node(child, pos, captures)) }
+      results
+    when :literal
+      return [] if pos >= @string.length
+      value = @string[pos, 1]
+      equal = @ignore_case ? value.downcase == node.value.downcase : value == node.value
+      equal ? [[pos + 1, captures]] : []
+    when :dot
+      return [] if pos >= @string.length || @string[pos, 1] == "\n"
+      [[pos + 1, captures]]
+    when :start
+      pos == 0 ? [[pos, captures]] : []
+    when :end
+      (pos == @string.length || (pos == @string.length - 1 && @string[pos, 1] == "\n")) ? [[pos, captures]] : []
+    when :boundary
+      before = pos > 0 && word_char(@string[pos - 1, 1])
+      after = pos < @string.length && word_char(@string[pos, 1])
+      before != after ? [[pos, captures]] : []
+    when :charclass
+      return [] if pos >= @string.length
+      char = @string[pos, 1]
+      negated = node.value[0]
+      ranges = node.value[1]
+      chars = node.value[2]
+      inside = false
+      ranges.each { |range| inside = true if char >= range[0] && char <= range[1] }
+      chars.each do |entry|
+        if entry == "d"
+          inside = true if char.ord >= 48 && char.ord <= 57
+        elsif entry == "w"
+          inside = true if word_char(char)
+        elsif entry == "s"
+          inside = true if space_char(char)
+        elsif entry == "D"
+          inside = true unless char.ord >= 48 && char.ord <= 57
+        elsif entry == "W"
+          inside = true unless word_char(char)
+        elsif entry == "S"
+          inside = true unless space_char(char)
+        else
+          inside = true if @ignore_case ? entry.downcase == char.downcase : entry == char
+        end
+      end
+      inside = !inside if negated
+      return inside ? [[pos + 1, captures]] : []
+    when :class
+      return [] if pos >= @string.length
+      char = @string[pos, 1]
+      node.value.each do |item|
+        if item.is_a?(Array) && item.length == 3
+          negated = item[0]
+          ranges = item[1]
+          chars = item[2]
+          inside = false
+          ranges.each { |range| inside = true if char >= range[0] && char <= range[1] }
+          chars.each do |entry|
+            if entry.length == 1
+              inside = true if @ignore_case ? entry.downcase == char.downcase : entry == char
+            elsif entry == "d"
+              inside = true if char.ord >= 48 && char.ord <= 57
+            elsif entry == "w"
+              inside = true if word_char(char)
+            elsif entry == "s"
+              inside = true if space_char(char)
+            end
+          end
+          inside = !inside if negated
+          return inside ? [[pos + 1, captures]] : []
+        elsif item == "d"
+          return [[pos + 1, captures]] if char.ord >= 48 && char.ord <= 57
+        elsif item == "w"
+          return [[pos + 1, captures]] if word_char(char)
+        elsif item == "s"
+          return [[pos + 1, captures]] if space_char(char)
+        elsif item == "D"
+          return [[pos + 1, captures]] unless char.ord >= 48 && char.ord <= 57
+        elsif item == "W"
+          return [[pos + 1, captures]] unless word_char(char)
+        elsif item == "S"
+          return [[pos + 1, captures]] unless space_char(char)
+        end
+      end
+      []
+    when :group
+      results = match_node(node.children[0], pos, captures)
+      unless node.capture.nil?
+        results.each do |state|
+          caps = state[1].dup
+          caps[node.capture] = [pos, state[0]]
+          state[1] = caps
+        end
+      end
+      results
+    when :repeat
+      repeat_match(node, pos, captures)
+    else
+      []
+    end
+  end
+
+  def repeat_match(node, pos, captures)
+    child = node.children[0]
+    levels = [[[pos, captures]]]
+    current = [[pos, captures]]
+    count = 0
+    while (node.max.nil? || count < node.max) && !current.empty?
+      next_states = []
+      current.each do |state|
+        match_node(child, state[0], state[1]).each do |result|
+          next_states << result if result[0] > state[0]
+        end
+      end
+      break if next_states.empty?
+      levels << next_states
+      current = next_states
+      count += 1
+    end
+    results = []
+    if node.greedy
+      index = levels.length - 1
+      while index >= node.min
+        results.concat(levels[index])
+        index -= 1
+      end
+    else
+      index = node.min
+      while index < levels.length
+        results.concat(levels[index])
+        index += 1
+      end
+    end
+    results
+  end
+
+  def word_char(char)
+    code = char.ord
+    (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) || char == "_"
+  end
+
+  def space_char(char)
+    char == " " || char == "\t" || char == "\n" || char == "\r" || char == "\f" || char == "\v"
+  end
+end
+
+module ReModule
+  Pattern = RePatternObject
+  Match = ReMatchObject
+  IGNORECASE = 2
+  I = 2
+  MULTILINE = 8
+  M = 8
+  DOTALL = 16
+  S = 16
+
+  def self.compile(pattern, flags = 0)
+    if pattern.is_a?(RePatternObject)
+      return pattern
+    end
+    RePatternObject.new(Py.str(pattern), flags)
+  end
+
+  def self.match(pattern, text, flags = 0)
+    compile(pattern, flags).match(text)
+  end
+
+  def self.search(pattern, text, flags = 0)
+    compile(pattern, flags).search(text)
+  end
+
+  def self.fullmatch(pattern, text, flags = 0)
+    compile(pattern, flags).fullmatch(text)
+  end
+
+  def self.findall(pattern, text, flags = 0)
+    compile(pattern, flags).findall(text)
+  end
+
+  def self.finditer(pattern, text, flags = 0)
+    compile(pattern, flags).finditer(text)
+  end
+
+  def self.sub(pattern, replacement, text, count = 0)
+    compile(pattern).sub(replacement, text, count)
+  end
+
+  def self.subn(pattern, replacement, text, count = 0)
+    result = sub(pattern, replacement, text, count)
+    Py.tuple([result, count])
+  end
+
+  def self.split(pattern, text, maxsplit = 0)
+    compile(pattern).split(text, maxsplit)
+  end
+
+  def self.escape(text)
+    out = ""
+    Py.str(text).each_char do |char|
+      out += "\\" if ".^$*+?{}[]\\|()".include?(char)
+      out += char
+    end
+    out
   end
 end
 
