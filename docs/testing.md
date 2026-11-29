@@ -117,6 +117,40 @@ modules cannot yet compile because they import `unittest`, `test.support`, and
 the standard library. Tier B and Tier C below are the path to a real
 behavioral pass rate.
 
+### MicroPython test suite
+
+MicroPython's `tests/` suite is a better fit for behavioral conformance than
+CPython's `unittest` suite:
+
+- each test is a small standalone script;
+- expected output is either a sibling `.exp` file or CPython's own output;
+- there is no `unittest`, `test.support`, or CPython-internal machinery;
+- the language subset is embedded-oriented, like py2mrb's macro profile.
+
+A simple measurement against MicroPython **v1.24.1** `tests/basics` (540 files),
+using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
+
+| Stage | Result |
+| --- | --- |
+| Compile | 351 / 540 (65.0%) |
+| Skip output (`SKIP`) | 18 |
+| Timeout | 1 |
+| Exact output match | 131 |
+| Output mismatch | 201 |
+| Effective match rate | 131 / 332 (39.5% of runnable, non-skipped) |
+
+This is a preliminary harness: it does not yet implement every
+`run-tests.py` feature check, `.exp` regex substitution, or skip manifest.
+It is still a much better starting point than the 62/1,049 compile rate for
+CPython's suite. The 201 mismatches are actionable semantic gaps; examples
+include negative `bin`/`hex`/`oct` formatting, `next(iterator, default)`,
+`getattr(obj, name, default)`, `callable` on classes, and boolean subclass
+behaviour.
+
+Recommendation: use `tests/basics` (later `misc`, `float`, `unicode`) as the
+primary behavioral corpus, keep CPython `Lib/test` as the parser/AST corpus,
+and consult `tests/cpydiff` when MicroPython and CPython semantics disagree.
+
 ### Tier B — syntax errors
 
 Planned for M2. Static snippets from the suite are checked against the
