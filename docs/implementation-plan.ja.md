@@ -1,31 +1,36 @@
 # py2mrb 実装計画
 
 この文書は、[アーキテクチャ](architecture.md)、[意味論](semantics.md)、
-[ロードマップ](roadmap.md) を、実際の作業単位に落としたものです。英語の
-仕様が正であり、この文書は実装順序・パッケージ構成・直近のタスクを補足
-します。
+[ロードマップ](roadmap.md) を実際の作業単位に落としたものです。英語の仕様が
+正であり、この文書は実装順序・パッケージ構成・直近のタスクを補足します。
 
-## 1. 目的
+## 1. 目的と現状
 
 Python 3 の実用サブセットを mruby 4.0.0 のバイトコード（RITE 04.00）へ
-事前コンパイルする、Go 製の単一バイナリを提供します。
+事前コンパイルする、純 Go の単一バイナリを提供します。
 
-- 入力: Python 3.12 以降のソース
+- 入力: Python 3.13 文法のソース
+- パーサ: 純 Go の [`grove`](https://github.com/ludo-technologies/grove)
 - 出力: `bytecode.Irep` または `.mrb`
 - 実行: `go-mrbvm`（純 Go）および mruby 4.0.0（参照）
+- 対象: クローズドワールドのマクロ言語。`eval`、動的 import、
+  サードパーティライブラリ、並行処理は対象外
 - 非目標: CPython 完全互換、インタプリタ、JIT、標準ライブラリ全体
 
-現状は **M0（設計）完了直前** です。公開 API と CLI の骨格だけがあり、
-`py2mrb.Compile` は `ErrNotImplemented` を返します。
+現状:
+
+- **M0 完了。** 設計文書、ADR、骨格、パーサ選定を済ませた。
+- **M1 進行中。** `frontend` アダプタと `-c` 構文チェックが動作する。
+  CPython 3.13.7 のテストスイート 1,049 ファイルのパースゲートが CI で
+  通る。IR、コード生成、`pylib` は未実装。
 
 ## 2. 全体像
 
 ```text
 Python ソース
-  → CPython ast（v0。JSON）
-  → internal/pyast（JSON デコード）
-  → internal/syntax（正規化 AST）
-  → internal/analyze（スコープ・クラス・import 解析）
+  → grove（純 Go パーサ。CPython 互換 AST。Python 3.13）
+  → frontend（アダプタ、ファイル名付きエラー）
+  → internal/analyze（スコープ・クラス・import・組み込み）
   → internal/ir（Python 固有 IR）
   → internal/codegen（irep 構築）
   → go-mrbc/bytecode（RITE モデル・命令エンコード）
@@ -34,23 +39,22 @@ Python ソース
 ```
 
 本番経路で Ruby ソースは生成しません。`go-mrbc` の internal パッケージには
-依存せず、共有するのは `go-mrbc/bytecode` だけです。
+依存せず、共有するのは `go-mrbc/bytecode` だけです。CPython はテスト時の
+オラクルに限ります。
 
-## 3. リポジトリ構成（予定）
+## 3. リポジトリ構成
 
 ```text
 py2mrb/
-├── py2mrb.go                 公開 API（M0 で骨格）
-├── cmd/
-│   ├── py2mrb/               CLI
-│   └── pycompat/             差分実行ランナー（M5）
+├── py2mrb.go                 公開 API（Compile / Check）
 ├── frontend/
-│   ├── parser.go             Parser インターフェース
-│   ├── cpython.go            CPython 起動・バージョン検査
-│   └── dump_ast.py           AST JSON ダンパー
+│   ├── frontend.go           Parser インターフェースと grove アダプタ
+│   ├── frontend_test.go      AST 形状・位置・エラー
+│   └── cpython_test.go       CPython テストスイートのパースゲート
+├── cmd/
+│   ├── py2mrb/               CLI（-c 実装済み）
+│   └── pycompat/             差分実行ランナー（M5）
 ├── internal/
-│   ├── pyast/                JSON → syntax
-│   ├── syntax/               正規化 AST と位置情報
 │   ├── analyze/              束縛・クラス・import・組み込み解決
 │   ├── ir/                   IR ノード、プリンタ
 │   └── codegen/              アセンブラ、レジスタ、irep 構築
@@ -58,8 +62,10 @@ py2mrb/
 │   ├── pylib/                Ruby 実装（Py.*）
 │   └── pylib/test/           mruby 形式のランタイムテスト
 ├── conformance/              コーパスの埋め込み（M5）
+├── scripts/
+│   ├── cpython-parse.sh      CPython 取得とパースゲート
+│   └── cpython_parse_manifest.py
 ├── testdata/
-│   ├── ast/                  CPython AST のゴールデン
 │   ├── programs/             実行コーパス
 │   ├── errors/               コンパイルエラー
 │   └── asm/                  逆アセンブルのゴールデン
@@ -67,57 +73,46 @@ py2mrb/
 └── docs/
 ```
 
-`frontend` だけを公開パッケージにする理由は、将来のパーサ差し替え
-（RustPython/WASM）を外部から実装できるようにするためです。それ以外の
-コンパイラ内部は `internal` に置きます。
+`frontend` だけを公開パッケージにします。将来パーサを差し替える場合も、
+AST 契約とアダプタだけを変えれば済みます。
 
-## 4. マイルストーンと作業単位
+## 4. マイルストーン
 
-### M0: 設計（現在）
+### M0: 設計とパーサ選定（完了）
 
-- [x] リポジトリ骨格、`go.mod`、MIT ライセンス、NOTICE
-- [x] 公開 API と CLI のスタブ
-- [x] アーキテクチャ、意味論、ロードマップ、テスト方針、ADR
-- [x] CI（gofmt / vet / test / build）
-- [ ] 設計レビューと未決事項の確定
-
-完了条件: `make check` が通り、v0.1 の全機能に担当マイルストーンが
-割り当てられていること。
+- リポジトリ骨格、`go.mod`、MIT ライセンス、NOTICE
+- アーキテクチャ、意味論、ロードマップ、テスト方針、ADR 0002
+- 純 Go `grove` の採用とバージョン固定
+- `frontend` アダプタ、`-c`、CPython パースゲート
+- CI（gofmt / vet / test / build / cpython-parse）
 
 ### M1: フロントエンドと最初のバイトコード
 
 作業:
 
-1. `frontend/dump_ast.py`
-   - `ast.parse`、バージョン検査、JSON 出力、構文エラーの JSON 化
-   - `-I -S` で隔離実行し、入力プログラムは実行しない
-2. `internal/pyast`
-   - `type` / `fields` / 位置情報のデコード
-   - 定数のタグ付き値（`int` は 10 進文字列）
-   - 未知ノードは位置付きエラー。panic しない
-3. `internal/syntax`
-   - `Module`、`FunctionDef`、`Assign`、`If`、`While`、`Constant`、
-     `Name`、`BinOp`、`Call` など最小ノード
-   - `Span` を全ノードに持たせる
-4. `internal/analyze`（最小）
+1. `frontend` の安定化（完了）
+   - `Parser` インターフェース、grove アダプタ、ファイル名付きエラー
+   - 構文エラー位置のテスト
+2. CPython パースゲート（完了）
+   - 3.13.7 の `Lib/test` から `ast.parse` 可能なファイルを列挙
+   - 全件を `frontend.Parse` でパース
+3. `internal/analyze`（最小）
    - モジュール／関数スコープ、ローカル判定、組み込み解決
-5. `internal/ir`（最小）
+4. `internal/ir`（最小）
    - `Const`、`Load`、`Store`、`BinOp`、`Call`、`If`、`While`、`ExprStmt`
-6. `internal/codegen`
+5. `internal/codegen`
    - ラベルと fixup を持つアセンブラ
    - `R0=self`、ローカル、テンポラリのレジスタ割り当て
    - `ENTER`、`SEND`、`JMP`、条件分岐
    - プール（int32/int64/bigint/float/string）とシンボル
-7. `runtime/pylib`（最小）
+6. `runtime/pylib`（最小）
    - `Py.truthy`、`Py.add/sub/mul/div/...`、`Py.print`
-8. CLI
-   - `-o`、`-c`、`-g`、`--dump-pyast`、`--dump-ast`、`--dump-ir`、
-     `--dump-asm`、`--python`
-9. テスト
-   - AST デコードのゴールデン
+7. CLI
+   - `-o`、`-g`、`--dump-ast`、`--dump-ir`、`--dump-asm`
+8. テスト
    - IR プリンタと逆アセンブルのゴールデン
    - 実行コーパス 15 本
-   - 不正 JSON の fuzz
+   - 不正入力の fuzz
 
 完了条件:
 
@@ -125,6 +120,7 @@ py2mrb/
   同じ stdout を出す
 - 同じ `.mrb` が mruby 4.0.0 でも動く
 - エラーに `file:line:col` が付く
+- `make cpython-parse` が通る
 - `go test ./...` と fuzz が通る
 
 ### M2: 関数とデータ
@@ -139,31 +135,35 @@ py2mrb/
 - `for`/`else`、`while`/`else`、`break`、`continue`、`Py.iter`、`next`
 - 組み込み関数の第 1 群
 - 静的型ヒント（`int`/`str`/`list`/…/unknown）によるヘルパ選択
+- CPython の `check_syntax_error` の静的スニペット抽出と位置比較
 
 完了条件:
 
 - 40 本のコーパスが CPython と一致
 - 引数束縛のエラー（重複、不足、未知キーワード）が Python と同じ分類
 - スライスと負インデックスの境界テストが通る
+- 構文エラーのスニペットが CPython と同じ位置で拒否される
 - bigint 必要なケースを除き mruby 4.0.0 でも一致
 
-### M3: クラスと例外
+### M3: クラス・例外・with
 
 作業:
 
 - クラス、単一継承、`super()`、インスタンス属性、クラス属性
-- `__init__`、`__str__`、`__repr__`、`__eq__`、`__len__`、`__iter__` など
+- `__init__` と dunder 対応表
 - `Py.construct`、`Py.getattr`、`Py.setattr`、`Py::BoundMethod`
 - 属性解析と動的属性フォールバック
 - 例外階層、`raise`、`try`/`except`/`else`/`finally`、`assert`
+- `with`、`__enter__`/`__exit__`、例外抑制、ネストした項目
 - catch ハンドラ、`JMPUW`、ensure の巻き戻し
 - プロジェクト内 import、`__name__`
 - `isinstance`、`type`、`id`、`hash`、`callable`、`getattr` 系
 
 完了条件:
 
-- 35 本のコーパス（継承、dunder、例外、複数モジュール）
+- 35 本のコーパス（継承、dunder、例外、`with`、複数モジュール）
 - `finally` 内の `return`/`break`/`continue` が CPython と同じ
+- `with` が `__exit__` の戻り値で例外を抑制する
 - 未捕捉例外が非ゼロ終了し、`-g` で Python の行を指す
 - import 循環を位置付きで拒否
 
@@ -191,43 +191,47 @@ py2mrb/
 
 - `cmd/pycompat`（CPython と py2mrb+go-mrbvm の差分実行）
 - 標準モジュール `math`、`sys`（`argv`、`exit`、`stdout`、`stderr`）
-- CLI 互換（`-oFILE`、`-o -`、`--`、`-I`、`--python`）
+- CLI 互換（`-oFILE`、`-o -`、`--`、`-I`）
 - デバッグ情報（`DBG`、`LVAR`）とソース行付きバックトレース
 - `pylib.mrb` のビルドとロード手順（`gomruby -r`、`mruby -r`）
 - サポート表、既知の差異、埋め込みガイド、例
+- CPython ビヘイビアテストのスパイク
+  - 最小の `unittest` / `test.support` シム
+  - 最初の許可リスト（`test_scope`、`test_tuple` など）
 - リリースチェックリストとタグ
 
 完了条件:
 
 - 100 本以上の差分コーパスが `go-mrbvm` で一致
 - bigint 以外の参照 mruby 実行が一致
+- `make cpython-parse` が通る
 - 既知の誤コンパイルがない（拒否ケースには必ずテストとメッセージ）
 - `go install ...@v0.1.0` が動く
 
 ## 5. 実装詳細
 
-### 5.1 CPython ブリッジ
+### 5.1 フロントエンド
 
-- 起動: `python3 -I -S <script>`。`-I` で環境変数とユーザー site を無視し、
-  `-S` で site 初期化を省く。
-- 入力はファイルパス。標準入力からのコンパイルは M5 以降で検討。
-- 出力は 1 つの JSON。ログや警告は stderr に分離。
-- 構文エラーは `{"error": {...}}` として返し、Go 側で
-  `py2mrb: file:line:col: message` に整形する。
-- タイムアウトと出力サイズ上限を設ける（悪意ある／巨大入力対策）。
-- バージョンは `sys.version_info >= (3, 12)` を要求。テストでは 3.12〜
-  現在の開発版を許容する。
+- パーサは `grove`。モジュール疑似バージョン
+  `v0.0.0-20260712160838-e7b607824808` で固定。
+- `frontend.Parse(filename, src)` が `*ast.Module` を返す。
+- エラーは `filename:line:col: message` に整形。
+- 文法ターゲットは Python 3.13。Python 3.14 の t-string と PEP 758 の
+  括弧なし `except` は、パーサが対応するまで位置付きエラー。
+- パースは状態を持たず、並行呼び出し可能。
+- パーサ更新は 1 コミットで行い、`make cpython-parse` と
+  `frontend` テストを再実行する。
 
-### 5.2 正規化 AST
+### 5.2 AST の扱い
 
-CPython のノード名を直接コード生成に使わず、`internal/syntax` の型へ写します。
+grove の `python/ast` をそのままフロントエンド AST として使います。
 
-- `elif` は `orelse` 内の `If` として現れるため、そのまま入れ子で扱う。
-- `a < b < c` は 1 つの `Compare`。IR で一時変数に落とす。
-- f-string は `JoinedStr` / `FormattedValue`。IR で連結に落とす。
-- `for ... else` は `orelse` を持つ `For`。
-- `try` は `handlers`、`orelse`、`finalbody`。
-- 注釈は解析するが v0.1 では評価しない（既知の差異）。
+- 2 つ目の Python AST を作らない。`Python.asdl` 全体の写経を避ける。
+- 解析結果は AST を書き換えず、ノードポインタをキーにしたサイドテーブルに
+  持つ。
+- 解析・lowering は `grove/python/ast` を import するが、
+  `grove/python/parser` は `frontend` だけが import する。
+- 将来パーサを替える場合は `frontend` 内で変換する。
 
 ### 5.3 スコープ解析
 
@@ -259,15 +263,14 @@ type Binding struct {
 - `self` 引数名はメソッドごとに先頭引数から取得（慣例に依存しない）。
 - `self.x = ...` を集めてインスタンス属性とする。
 - クラス本体の代入はクラス属性。可変ならクラス側の辞書に置く。
-- `__getattr__`、`getattr`、`setattr`、`__dict__` を検出したら
-  インスタンス辞書フォールバックを有効化。
-- dunder は Ruby メソッド名へ対応付け（例: `__str__` → `to_s`）。
+- `getattr`、`setattr`、`__dict__` を検出したらインスタンス辞書
+  フォールバックを有効化。
+- dunder は Ruby メソッド／`Py` 操作へ対応付け。
 - 単一継承のみ。複数ベースは v0.1 ではエラー。
 
 ### 5.5 IR
 
 IR は「Python の意味論を保ったまま、表面構文の揺れを吸収したもの」です。
-例:
 
 ```text
 # x = 1 + 2
@@ -279,9 +282,11 @@ If(Py.truthy(Load(a)), Load(b), Load(a))
 
 # for x in xs:
 #     body
-For(x, Load(xs),
-  [Body...],
-  else: nil)
+For(x, Load(xs), [Body...], else: nil)
+
+# with ctx as x:
+#     body
+With(ctx, x, [Body...])
 ```
 
 IR ノードは位置情報を持ち、`--dump-ir` で安定したテキストを出力します。
@@ -307,11 +312,10 @@ IR ノードは位置情報を持ち、`--dump-ir` で安定したテキスト�
 - 制御構文: ラベル + `JMP`。`break`/`continue`/`return` が保護領域を
   出る場合は `JMPUW`。
 - 例外: `bytecode.CatchHandler` を組み立て、rescue と ensure を登録。
+- `with`: `__enter__` / `__exit__` を呼び、例外時は抑制判定を行う。
 - リテラル: `bytecode.IntEntry`、`BigIntEntry`、`FloatEntry`、
-  `StringEntry`。bigint は 10 進文字列で表現。RITE の bigint プールは
-  1 バイト長のため 255 桁を超える整数リテラルは `Py.int_from_str` で
-  実行時構築し、65,535 バイトを超える文字列リテラルは分割して
-  `Py.concat_str` で連結する。
+  `StringEntry`。bigint プールは 1 バイト長のため 255 桁を超える整数は
+  `Py.int_from_str`、65,535 バイトを超える文字列は `Py.concat_str` を使う。
 - デバッグ: Python の行を `bytecode.DebugLine` に記録。ローカル名は
   `Irep.LocalNames`。
 
@@ -356,27 +360,27 @@ mruby   -r pylib.mrb program.mrb
 
 ## 6. API と CLI
 
-公開 API は最小に保ちます。
+公開 API:
 
 ```go
 type Options struct {
     FilePath    string
     DebugInfo   bool
     ModulePaths []string
-    PythonPath  string
 }
 
+func Check(filename string, src []byte) error
 func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, error)
 ```
 
-CLI は `mrbc` に寄せます。
+CLI は `mrbc` に寄せます。`-c` は実装済みです。
 
 ```text
-py2mrb -o prog.mrb prog.py
 py2mrb -c prog.py
+py2mrb -o prog.mrb prog.py
 py2mrb -g -o prog.mrb prog.py
 py2mrb --dump-ir prog.py
-py2mrb -I lib --python /usr/bin/python3.12 -o prog.mrb main.py
+py2mrb -I lib -o prog.mrb main.py
 ```
 
 `-oFILE` の結合形式、`-o -`、`--` を M5 で対応します。
@@ -385,68 +389,71 @@ py2mrb -I lib --python /usr/bin/python3.12 -o prog.mrb main.py
 
 詳細は [testing.md](testing.md)。実装上の重点:
 
-- AST デコードは Python なしで動くゴールデンを持つ。
-- 構文解析の実テストだけ Python 3.12+ を要求し、無ければ skip。
+- フロントエンド単体テストは Python なしで動く。
+- CPython 3.13.7 の `Lib/test` のパース可能ファイル全件をパースする。
+  `make cpython-parse` で再現する。
+- CPython の `check_syntax_error` スニペットは M2 で位置比較する。
+- CPython テストのビヘイビア実行は v0.2 以降。`unittest` /
+  `test.support` シムと許可リストを使い、スキップ理由を必ず記録する。
 - IR と逆アセンブルはゴールデン。差分レビューを容易にする。
 - 実行コーパスは CPython の stdout を正とする。
 - `pycompat` は stdout と終了コードを比較。stderr は分類で比較。
 - `go-mrbvm` と参照 mruby の両方で実行。bigint ケースはマーク。
-- fuzz: AST JSON、アセンブラ、生成 RITE の読み戻し、ソースコンパイル。
-- ベンチマークは M5 以降。コンパイル時間、起動時間、遅延パイプラインの
-  メモリを記録。
+- fuzz: フロントエンド（任意バイト列）、アセンブラ、生成 RITE の読み戻し、
+  ソースコンパイル。
+- ベンチマークは M5 以降。コンパイル時間、パース速度、起動時間、
+  遅延パイプラインのメモリを記録。
 
 ## 8. リスクと対策
 
 | リスク | 対策 |
 | --- | --- |
-| Python AST のバージョン差 | 契約をテストで固定。CI で 3.12〜現在。未知ノードは位置付きエラー |
+| パーサが初期段階 | 疑似バージョン固定、CPython ゲート、薄いアダプタ、必要ならフォーク |
+| 3.14 構文の欠落 | 3.13 を明示。上流対応後に引き上げる。エラーは位置付き |
 | Python と Ruby の意味論差 | すべて `Py.*` に集約。コーパスで差分検出。暗黙の Ruby 挙動に頼らない |
 | C mruby の bigint 非搭載 | 参照実行では bigint を有効化。無い場合はケースをマーク |
 | 辞書・集合のキー正規化 | `Py.hash_key` を単一実装にし、プロパティテストを追加 |
 | ジェネレータの Fiber コスト | 遅延コーパスとメモリ上限テスト。VM の sandbox 制限を利用 |
 | スコープの取りこぼし | 束縛表のテーブルテスト。`global`/`nonlocal`/内包表記を重点 |
+| CPython テストが内部依存 | 3 層（パース、構文エラー、ビヘイビア許可リスト）で段階的に |
 | 未対応構文の黙殺 | ノードごとに「実装」か「明示的エラー」のどちらかを強制 |
 | スコープ肥大 | v0.1 の機能表を固定。延期リストを意味論 §17 に明記 |
 
 ## 9. 未決事項
 
-M1 着手前に決めるもの:
-
-1. **`Py::Tuple` / `Py::Dict` の初期実装範囲。** M2 でどこまで Python
-   準拠にするか。最初は `Py::Dict` を Hash の薄いラッパにし、キー正規化
-   だけ実装する案。
-2. **関数値の表現。** トップレベル関数を Method、ネストを Proc とする方針
-   の詳細（`__name__` など属性をどこまで持つか）。
-3. **モジュールグローバルの最適化。** 定数化できる名前の判定条件。
-4. **`pylib` の配布方法。** `-r` で渡すか、`gomrbpack` のバンドルに
-   同梱するか。v0.1 は `-r`、v0.3 で同梱。
-5. **C mruby 4.0.0 の bigint ビルド手順。** CI で再現できる形にする。
-6. **`with` / `match` の優先順位。** v0.1 では拒否。v0.2 で `with`、
-   その次に `match` を想定。
-7. **浮動小数点の `repr`。** CPython と完全一致させる範囲。M2 で共通
+1. **grove の更新方針。** 疑似バージョン固定のまま、どのタイミングで
+   上流を追うか。ブロッキングバグ時のフォーク範囲。
+2. **Python 3.14 対応。** 上流が t-string と PEP 758 に対応したら文法
+   ターゲットを上げるか。マクロ DSL では t-string を除外する可能性。
+3. **`match` の優先順位。** v0.2 の最初に実装するか、`with` の後か。
+4. **CPython ビヘイビアテストの初期許可リスト。** `test_scope`、
+   `test_tuple`、`test_bool`、`test_list` のどこから始めるか。
+5. **`Py::Tuple` / `Py::Dict` の初期実装範囲。** 最初は Hash の薄いラッパに
+   し、キー正規化だけ実装する案。
+6. **`pylib` の配布方法。** v0.1 は `-r`、v0.3 で `gomrbpack` 同梱。
+7. **C mruby 4.0.0 の bigint ビルド手順。** CI で再現できる形にする。
+8. **浮動小数点の `repr`。** CPython と完全一致させる範囲。M2 で共通
    ケース、M5 で境界ケースを決める。
-8. **パーサ差し替え時期。** v1.0 を目標にするが、CPython 依存が問題に
-   なった時点で前倒しする。
 
 ## 10. M1 の直近タスク
 
-1. `frontend/dump_ast.py` と JSON 契約の実装、`testdata/ast` の生成。
-2. `internal/pyast` のデコーダとテーブルテスト。
-3. `internal/syntax` の最小ノード。
-4. `internal/analyze` のモジュール／関数スコープ。
-5. `internal/ir` とプリンタ。
-6. `internal/codegen` のアセンブラと最小式。
-7. `runtime/pylib` の `Py.print` / `Py.truthy` / 算術。
-8. CLI の `-o`、`-c`、ダンプ系。
-9. `testdata/programs/m1` の 15 本。
-10. `pycompat` の最小版（M5 の前倒し。まずは 1 ケース実行）。
+1. `internal/analyze` のモジュール／関数スコープとサイドテーブル。
+2. `internal/ir` の最小ノードとプリンタ。
+3. `internal/codegen` のアセンブラと最小式。
+4. `runtime/pylib` の `Py.print` / `Py.truthy` / 算術。
+5. CLI の `-o`、`-g`、`--dump-ast`、`--dump-ir`、`--dump-asm`。
+6. `testdata/programs/m1` の 15 本。
+7. `pycompat` の最小版（まず 1 ケース実行）。
+8. フロントエンドの fuzz ターゲット。
 
 各タスクは、実装と同じコミットでテストを追加します。仕様と実装が食い
 違った場合は、先に [semantics.md](semantics.md) を更新してから直します。
 
 ## 11. 参考
 
+- [grove](https://github.com/ludo-technologies/grove)
+- [gopapy](https://github.com/tamnd/gopapy)
 - [go-mrbc のアーキテクチャ](https://github.com/onohiroki/go-mrbc/blob/main/docs/architecture.md)
 - [go-mrbvm の設計](https://github.com/onohiroki/go-mrbvm/blob/main/docs/architecture.md)
 - [mruby 4.0.0](https://github.com/mruby/mruby)
-- [CPython ast](https://docs.python.org/3/library/ast.html)
+- [CPython 3.13](https://github.com/python/cpython/tree/3.13)

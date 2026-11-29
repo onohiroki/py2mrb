@@ -5,10 +5,18 @@ py2mrb. It describes how Python constructs are represented, lowered, and
 executed on mruby 4.0.0. It is provisional until the corresponding milestone
 lands; each section names the milestone that adds test coverage.
 
-The reference for behavior is **CPython 3.12 or newer**. The reference for
-bytecode validity is **go-mrbvm** and **mruby 4.0.0**. The reference is not
-Ruby: where Python and Ruby disagree, this document and `runtime/pylib`
-define the Python behavior.
+The grammar target is **Python 3.13**, matching the pure-Go `grove` parser.
+Python 3.14-only syntax (t-strings and PEP 758 parenthesis-free `except`
+tuples) is rejected until the parser supports it.
+
+The reference for behavior is **CPython 3.13**. The reference for bytecode
+validity is **go-mrbvm** and **mruby 4.0.0**. The reference is not Ruby: where
+Python and Ruby disagree, this document and `runtime/pylib` define the Python
+behavior.
+
+py2mrb targets closed-world macro scripts. `eval`, `exec`, dynamic imports,
+third-party packages, and concurrency are outside the profile even when they
+are expressible in Python; see §17.
 
 Status notation: **M1**–**M5** are milestones from [roadmap.md](roadmap.md).
 Items marked *deferred* are rejected at compile time in v0.1.
@@ -67,6 +75,32 @@ that defines a top-level name in this set is rejected.
   compilation fails with an "unsupported: multiple inheritance" error.
 - `super()` and `super().method(...)` call the parent implementation through
   Ruby `super` or `Py.super_send`.
+
+### 1.4 Dunder mapping
+
+Common Python special methods map to Ruby methods or `Py` operations. The
+analyzer records which ones a class defines; `Py` helpers dispatch to them.
+
+| Python | mruby / `Py` | Notes |
+| --- | --- | --- |
+| `__init__` | `initialize` | called by `Py.construct`; must return `None` |
+| `__str__` | `to_s` | used by `Py.str` |
+| `__repr__` | `inspect` | used by `Py.repr` |
+| `__len__` | `length` / `Py.len` | truthiness and `len` |
+| `__bool__` | `Py.truthy` | must return a bool |
+| `__eq__`, `__ne__` | `Py.eq`, `Py.ne` | fallback to identity |
+| `__lt__`, `__le__`, `__gt__`, `__ge__` | `Py.compare` and ordering helpers | reflected fallbacks |
+| `__hash__` | `hash` | `Py::Dict` / `Py::Set` key identity |
+| `__getitem__`, `__setitem__`, `__delitem__` | `Py.getitem` / `setitem` / `delitem` | includes slicing |
+| `__contains__` | `Py.contains` | `in` |
+| `__iter__`, `__next__` | `Py.iter`, `Py.next` | `Py.iter` normalizes the iterator protocol; classes may also implement `each` |
+| `__call__` | `Py.call` | callable instances |
+| `__add__`, `__sub__`, `__mul__`, `__truediv__`, `__floordiv__`, `__mod__`, `__pow__` | `Py.add` and friends | reflected forms included |
+| `__neg__`, `__pos__`, `__invert__` | `Py.neg`, `Py.pos`, `Py.invert` | unary operators |
+| `__enter__`, `__exit__` | `Py.enter`, `Py.exit` | `with` |
+| `__getattr__`, `__setattr__`, `__delattr__` | dynamic attribute fallback | deferred in v0.1 |
+
+`__new__`, descriptors, metaclasses, and `__slots__` are deferred.
 
 ## 2. Values
 
@@ -225,6 +259,8 @@ Rules:
   `isspace`, `islower`, `isupper`, `title`, `capitalize`, `zfill`, `format`.
   Unicode case mapping may differ from the host Ruby version in rare cases.
 - `encode`, `decode`, `bytes`, and `bytearray` are deferred.
+- t-strings (PEP 750) are Python 3.14-only and rejected by the v0.1 grammar
+  target.
 
 ## 7. Containers and slicing (M2)
 
@@ -329,7 +365,7 @@ differ from CPython. `frozenset` is deferred.
 - `obj.method` without a call produces `Py::BoundMethod`, preserving the
   receiver when called later.
 
-## 10. Statements (M1–M3)
+## 10. Statements (M1–M4)
 
 ### 10.1 Assignment
 
@@ -365,11 +401,28 @@ differ from CPython. `frozenset` is deferred.
 - A function with `yield` is a generator (M4); calling it returns an
   `Enumerator` without executing the body.
 
-### 10.4 `with` and `match`
+### 10.4 `with` (M4)
 
-`with` and `match` are deferred beyond v0.1. Both are rejected at compile time
-with a located error. The syntax model reserves nodes for them so the parser
-does not need to change later.
+`with` is supported for context managers:
+
+- the context expression is evaluated once;
+- `__enter__()` is called and its result is bound to the optional `as`
+  target;
+- the body runs normally;
+- on exit, `__exit__(exc_type, exc, tb)` is called with `None` values on the
+  normal path, or with the active exception;
+- if `__exit__` returns a true value, the exception is suppressed;
+- `with a() as x, b() as y:` nests in source order, and a failure in one
+  `__enter__` runs the `__exit__` of the managers already entered.
+
+`__enter__` and `__exit__` follow the dunder mapping in §1.4. `contextlib` is
+not part of the v0.1 standard library.
+
+### 10.5 `match`
+
+Pattern matching (`match`/`case`) is **deferred beyond v0.1**. The parser
+accepts the full pattern grammar, but the compiler rejects the statement with
+a located error until the lowering and pattern helpers land.
 
 ## 11. Comprehensions and generators (M4)
 
@@ -514,14 +567,17 @@ The compiler rejects these with a located "unsupported" error in v0.1:
 - threads, processes, signals, and `multiprocessing`
 - `eval`, `exec`, `compile`, `globals`, `locals`, frame introspection
 - `__import__`, `importlib`, dynamic imports, `from ... import *`
+- third-party packages, C extensions, and network or subprocess access
+- Python 3.14-only syntax: t-strings and PEP 758 parenthesis-free `except`
+  tuples (parser limitation)
 - metaclasses (`metaclass=`), descriptors, `__getattr__`/`__setattr__`
   custom behavior, `__slots__`
 - multiple inheritance and C3 MRO
 - decorators other than `staticmethod`, `classmethod`, and `property`
-- `with`, `match`, `except*`, exception groups
+- `match`, `except*`, exception groups
 - `bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`
 - generator `send`/`throw`/`close`
-- `pickle`, `gc`, `weakref`, `ctypes`, and C extensions
+- `pickle`, `gc`, `weakref`, `ctypes`
 - the standard library outside the v0.1 list
 
 ## 18. Test obligations
@@ -538,7 +594,7 @@ corpus. The minimum per section:
 | 7 | negative and out-of-range subscripts, slice steps, in-place mutation, sorting stability, dict key normalization, set operations |
 | 8 | `for`/`else`, nested loops, break/continue through `finally`, user iterators, laziness |
 | 9 | defaults evaluated once, keyword-only and positional-only binding, splats, bound methods, error cases |
-| 10 | chained and augmented assignment, unpack mismatches, `global`/`nonlocal`, decorators, generators |
+| 10 | chained and augmented assignment, unpack mismatches, `global`/`nonlocal`, decorators, generators, `with` enter/exit and exception suppression |
 | 11 | comprehension scope and evaluation order, generator laziness and `yield from` |
 | 12 | each handler form, `else`/`finally` interactions, re-raise, uncaught exit status |
 | 13 | imports with aliases, `__name__`, cycles rejected, missing modules |

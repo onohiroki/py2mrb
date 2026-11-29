@@ -23,3 +23,20 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+  cpython:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Parse the CPython 3.13 test suite
+        run: make cpython-parse

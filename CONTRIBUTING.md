@@ -1,15 +1,14 @@
 # Contributing
 
-py2mrb is in the design phase. Documentation is the primary artifact right
-now: the architecture, semantics, and roadmap are the specification that the
-compiler will be tested against.
+py2mrb is at M0/M1: the design is written and the pure-Go frontend is wired.
+Documentation is the specification that the compiler is tested against.
 
 ## Before you change behavior
 
 1. Read [docs/architecture.md](docs/architecture.md) and
    [docs/semantics.md](docs/semantics.md).
-2. If the change alters Python behavior, update the semantics document
-   first, including its test obligation.
+2. If the change alters Python behavior, update the semantics document first,
+   including its test obligation.
 3. If the change alters the pipeline, parser contract, or bytecode
    generation, update the architecture and the relevant ADR.
 
@@ -19,10 +18,14 @@ bug in one of them, never something to leave undocumented.
 ## Building and testing
 
 ```sh
-make build     # bin/py2mrb
-make test      # go test ./...
-make check     # gofmt, go vet, go test
+make build          # bin/py2mrb
+make test           # go test ./...
+make check          # gofmt, go vet, go test
+make cpython-parse  # parse the CPython 3.13 test suite
 ```
+
+`make cpython-parse` downloads CPython 3.13.7 into `.cache/` on first use. It
+is part of the gate for every parser-related change and every milestone.
 
 Once the compiler lands, the full gates also include the differential corpus
 and a reference mruby run; see [docs/testing.md](docs/testing.md).
@@ -31,16 +34,22 @@ and a reference mruby run; see [docs/testing.md](docs/testing.md).
 
 | Change | Repository |
 | --- | --- |
-| Python frontend, analysis, IR, code generation | py2mrb |
+| Python parsing and the AST contract | [grove](https://github.com/ludo-technologies/grove) (upstream) |
+| Frontend adapter, analysis, IR, code generation | py2mrb |
 | Runtime `Py.*` helpers and Python object types | py2mrb (`runtime/pylib`) |
 | RITE format, opcode definitions, codec | [go-mrbc](https://github.com/onohiroki/go-mrbc) |
 | Ruby compilation, shared conformance corpus | [go-mrbc](https://github.com/onohiroki/go-mrbc) |
 | VM execution, core library, sandbox, embedding API | [go-mrbvm](https://github.com/onohiroki/go-mrbvm) |
 | Instruction semantics and RITE layout changes | go-mrbc, go-mrbvm, py2mrb |
 
+A parser bug should first be fixed or reported upstream. If py2mrb needs a
+pinned fork, document the patch set in
+[ADR 0002](docs/adr/0002-pure-go-frontend.md).
+
 ## Patch checklist
 
 - `gofmt -l .` is empty; `go vet ./...` and `go test ./...` pass.
+- `make cpython-parse` passes for any frontend or parser-version change.
 - New syntax either compiles or is rejected with a located error. Silent
   fallbacks are not accepted.
 - New semantics have corpus cases (or a documented reason they cannot).
@@ -56,17 +65,17 @@ and a reference mruby run; see [docs/testing.md](docs/testing.md).
 Use a short area prefix, matching the sibling repositories:
 
 ```text
-frontend: add CPython AST dump contract
+frontend: pin grove and add the CPython parse gate
 analyze: resolve nonlocal bindings
 codegen: emit ENTER for default arguments
 runtime: implement Py::Dict key normalization
 docs: specify comprehension scoping
 ```
 
-Keep each commit buildable. Separate mechanical changes (formatting,
-renames) from behavior changes.
+Keep each commit buildable. Separate mechanical changes (formatting, renames)
+from behavior changes.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the
-MIT License in [LICENSE](LICENSE).
+By contributing, you agree that your contributions are licensed under the MIT
+License in [LICENSE](LICENSE).

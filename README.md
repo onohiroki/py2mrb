@@ -10,13 +10,17 @@ toolchain:
 | [`go-mrbvm`](https://github.com/onohiroki/go-mrbvm) | mruby VM | RITE 04.00 | program behavior |
 | **py2mrb** | Python compiler | Python source | RITE 04.00 |
 
-The compiler is written in Go. It emits bytecode directly; no Ruby source is
-generated in the normal pipeline.
+The compiler is written in Go, including the parser. Python source is parsed
+by [`grove`](https://github.com/ludo-technologies/grove), a pure-Go
+recursive-descent parser that reproduces CPython's `ast` for the **Python
+3.13** grammar, with full source positions. py2mrb emits bytecode directly;
+no Ruby source is generated in the normal pipeline.
 
-> **Status: design phase.** The compiler is not implemented yet. This
-> repository contains the architecture, the semantics specification, the
-> roadmap, and a buildable skeleton. `py2mrb --version` works; compiling a
-> program reports that the compiler is not implemented.
+> **Status: M0 design complete, M1 in progress.** The pure-Go frontend is
+> wired and `py2mrb -c` checks Python syntax. The IR, code generator, and
+> runtime library are not implemented yet; compiling a valid file reports
+> that. CI parses the entire CPython 3.13 test suite (1,049 files) with the
+> frontend as a conformance gate.
 
 ## Why
 
@@ -26,11 +30,38 @@ generated in the normal pipeline.
   runtime.
 - **Compile once, ship bytecode.** Programs are compiled ahead of time to
   `.mrb` files. The runtime needs neither CPython nor a Python parser.
+- **Pure Go end to end.** The compiler, parser, and bytecode writer build
+  without cgo and without an interpreter process.
 - **One runtime contract.** Generated code uses the same RITE 04.00
   container, opcodes, and object model as Ruby code compiled by `go-mrbc`.
 - **Python semantics are explicit.** Truthiness, equality, slicing, numeric
   promotion, and iteration differ from Ruby. py2mrb lowers them through a
   small runtime library (`Py.*`) instead of relying on Ruby behavior.
+
+## Macro-language profile
+
+py2mrb targets embedded macro scripts, not general-purpose Python
+applications. The profile is deliberately closed-world:
+
+**Excluded by policy**
+
+- `eval`, `exec`, `compile`, `globals`, `locals`, frame introspection
+- `__import__`, `importlib`, imports computed from strings
+- third-party packages and C extensions
+- threads, processes, async/await, and other concurrency
+- network access, subprocesses, and unmediated OS access
+- `pickle`, `ctypes`, `gc`, and interpreter-internal modules
+
+**Included where feasible**
+
+- the broad expression and statement grammar of Python 3.13
+- functions, closures, classes, exceptions, comprehensions, generators,
+  decorators, context managers, and (after v0.1) pattern matching
+- a small standard-module set, with file and standard I/O mediated by
+  `go-mrbvm`'s capability policy
+
+Unsupported constructs are rejected with a located compile error, not
+silently miscompiled.
 
 ## Pipeline
 
@@ -38,12 +69,12 @@ generated in the normal pipeline.
 Python source
     |
     v
-CPython ast  (v0 frontend; JSON; see docs/adr/0001-python-frontend.md)
+grove  (pure-Go parser; CPython-compatible AST; Python 3.13 grammar)
     |
     v
-py2mrb frontend
-    |  AST normalization, scope and binding analysis,
-    |  class/attribute analysis, import resolution
+py2mrb analysis
+    |  scopes and bindings, class and attribute analysis,
+    |  import graph, builtin resolution
     v
 py2mrb IR
     |  small, Python-specific, stable for golden tests
@@ -72,14 +103,35 @@ Python object types (exceptions, tuples, dicts, sets).
 
 py2mrb lowers Python to mruby bytecode itself:
 
-- It imports only `go-mrbc/bytecode`, the shared RITE model and instruction
-  codec. It does not depend on `go-mrbc`'s Ruby parser or compiler.
+- For the bytecode contract it imports only `go-mrbc/bytecode`, the shared
+  RITE model and instruction codec; the parser is a separate pure-Go
+  dependency. It does not depend on `go-mrbc`'s Ruby parser or compiler.
 - Python semantics are implemented in the lowering and the `Py` runtime,
   rather than being delegated to Ruby methods with different behavior.
 - The generated `.mrb` runs on `go-mrbvm` and on C mruby 4.0.0 without a
   Python installation.
 - A Ruby-source backend may be added as a **test oracle**, but it is not the
   production pipeline.
+
+## Parser
+
+The frontend is a thin adapter over `grove`. It is pinned by module version
+and hidden behind `frontend.Parser`, so the compiler does not depend on the
+parser's internal structure beyond the CPython-compatible AST.
+
+- **Grammar:** Python 3.13. Python 3.14-only syntax (t-strings and PEP 758
+  paren-less `except` tuples) is rejected until the parser supports it; the
+  error is reported at the source position.
+- **Positions:** line, UTF-8 byte column, and end positions match CPython's
+  `ast` contract.
+- **Validation:** the upstream project compares its AST with CPython's across
+  the standard library. py2mrb adds its own gate that parses every parseable
+  file in the CPython 3.13 test suite (see [docs/testing.md](docs/testing.md)).
+- **Concurrency:** parsing is stateless and safe to call concurrently.
+
+See [ADR 0002](docs/adr/0002-pure-go-frontend.md) for the parser comparison
+and the reasons `grove` was chosen over `gopapy`, `gpython`, and a CPython
+subprocess.
 
 ## Goals
 
@@ -88,7 +140,8 @@ py2mrb lowers Python to mruby bytecode itself:
 - Emit RITE 04.00 bytecode accepted by both `go-mrbvm` and mruby 4.0.0.
 - Reject unsupported syntax with a clear, located compile error instead of
   silently miscompiling it.
-- Keep the compiler a single static Go binary with no cgo.
+- Keep the compiler a single static Go binary with no cgo and no runtime
+  Python dependency.
 - Compile closed-world programs: an entry module plus the project modules it
   imports, resolved at compile time.
 - Make the shared bytecode contract with `go-mrbc` / `go-mrbvm` explicit and
@@ -120,15 +173,17 @@ The **v0.1 target** is the subset below. Milestones and exit criteria are in
 | Comprehensions | list, dict, set, and generator expressions |
 | Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods |
 | Decorators | `@staticmethod`, `@classmethod`, `@property`; other decorators deferred |
+| Context managers | `with`, `__enter__`, `__exit__`, exception suppression |
 | Exceptions | `try`/`except`/`else`/`finally`, `raise`, built-in exception hierarchy |
 | Iteration | `for`, `range`, `enumerate`, `zip`, `map`, `filter`, user-defined `__iter__`/`__next__` |
 | Generators | `yield`, `yield from` |
 | Modules | project modules with `import`/`from ... import`, selected standard modules (`math`, `sys`) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Explicitly deferred beyond v0.1: multiple inheritance and C3 MRO, decorators
-other than `staticmethod`/`classmethod`/`property`, `match`, `with`,
-metaclasses, async, threads, and most of the standard library.
+Deferred beyond v0.1: multiple inheritance and C3 MRO, pattern matching
+(`match`), decorators other than the three listed, `except*` and exception
+groups, `bytes`/`bytearray`, generator `send`/`throw`, async, threads, and
+most of the standard library.
 
 ## Example
 
@@ -141,7 +196,13 @@ for name in ["alice", "bob"]:
     greet(name)
 ```
 
-Planned usage:
+Syntax checking works today:
+
+```sh
+py2mrb -c examples/hello.py
+```
+
+Planned compilation and execution:
 
 ```sh
 py2mrb -o hello.mrb examples/hello.py
@@ -156,20 +217,16 @@ The same file can be run by the reference VM:
 mruby -r runtime/pylib/pylib.mrb hello.mrb
 ```
 
-These commands do not work yet; the compiler is not implemented.
-
 ## Planned CLI
 
 ```text
 py2mrb [switches] program.py
 
   -o FILE        write bytecode to FILE (default: program.mrb, - for stdout)
-  -c             check only; do not write bytecode
+  -c             check syntax only (implemented)
   -g             emit debug information (source lines)
   -I DIR         add DIR to the project module search path
-  --python PATH  select the CPython interpreter for the frontend
-  --dump-pyast   print the CPython AST as JSON
-  --dump-ast     print the normalized Python AST
+  --dump-ast     print the parsed AST
   --dump-ir      print the py2mrb IR
   --dump-asm     print the generated instruction sequence
   -v, --version  print version information
@@ -188,11 +245,11 @@ import (
     "github.com/onohiroki/py2mrb"
 )
 
-irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
-if err != nil {
-    // Compile errors carry file, line, and column.
+if err := py2mrb.Check("macro.py", source); err != nil {
+    // Syntax error with file, line, and column.
 }
 
+irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
 binary, err := bytecode.DumpBinary(irep)
 ```
 
@@ -203,7 +260,8 @@ For an embedded macro, compile at build time, commit the `.mrb`, and embed it:
 var macro []byte
 ```
 
-Execution uses `go-mrbvm`; the compiler is not linked into the application.
+Execution uses `go-mrbvm`; the compiler and parser are not linked into the
+application.
 
 ## Relationship to go-mrbc and go-mrbvm
 
@@ -216,6 +274,7 @@ Ruby source   ──▶ go-mrbc ─▶ RITE 04.00 ──▶ go-mrbvm
 
 ```text
 py2mrb  ----imports----> go-mrbc/bytecode
+py2mrb  ----imports----> grove/python/{parser,ast}
 py2mrb  ----no import---> go-mrbc/internal/*
 py2mrb  ----no import---> go-mrbvm
 ```
@@ -229,17 +288,16 @@ consumes it.
 
 ```text
 py2mrb/
-├── py2mrb.go          public API (skeleton in M0)
-├── cmd/py2mrb/        command-line interface (skeleton in M0)
-├── frontend/          CPython AST bridge and AST model (planned)
+├── py2mrb.go          public API
+├── frontend/          grove adapter, parser contract, CPython corpus test
+├── cmd/py2mrb/        command-line interface
 ├── internal/
-│   ├── syntax/        normalized Python AST (planned)
 │   ├── analyze/       scopes, bindings, classes, imports (planned)
 │   ├── ir/            small Python-specific IR (planned)
-│   ├── codegen/       IR -> bytecode.Irep (planned)
-│   └── pyast/         CPython JSON decoder (planned)
+│   └── codegen/       IR -> bytecode.Irep (planned)
 ├── runtime/pylib/     Ruby implementation of Py.* helpers (planned)
 ├── cmd/pycompat/      differential runner against CPython (planned)
+├── scripts/           CPython test-suite fetch and manifest tools
 ├── examples/
 ├── testdata/          conformance programs and golden files (planned)
 ├── docs/
@@ -252,15 +310,16 @@ py2mrb/
 - [Python to mruby semantics](docs/semantics.md)
 - [Roadmap](docs/roadmap.md)
 - [Testing](docs/testing.md)
-- [ADR 0001: Python frontend](docs/adr/0001-python-frontend.md)
+- [ADR 0001: Python frontend (superseded)](docs/adr/0001-python-frontend.md)
+- [ADR 0002: Pure-Go frontend with grove](docs/adr/0002-pure-go-frontend.md)
 - [Implementation plan (Japanese)](docs/implementation-plan.ja.md)
 - [日本語の概要](README.ja.md)
 
 ## Requirements
 
-- Go 1.24 or newer
-- Python 3.12 or newer for the v0 frontend (not needed to run compiled
-  programs)
+- Go 1.24.6 or newer
+- Python 3.13 or newer **only** for the CPython test-suite conformance gate
+  (the build and compiled programs do not need Python)
 - `go-mrbvm` v0.1.6 or newer for execution tests
 - mruby 4.0.0 (`mruby`, `mrbc`) for reference tests
 - A VM with arbitrary-precision integers for large Python `int` values
@@ -269,12 +328,15 @@ py2mrb/
 ## Development
 
 ```sh
-make build     # build bin/py2mrb
-make test      # go test ./...
-make check     # gofmt, go vet, go test
+make build          # build bin/py2mrb
+make test           # go test ./...
+make check          # gofmt, go vet, go test
+make cpython-parse  # download CPython 3.13.7 and parse its test suite
 ```
 
-At M0, `make check` validates the skeleton and documentation only.
+`make cpython-parse` fetches the CPython source tarball into `.cache/`, builds
+a manifest of files that CPython's `ast.parse` accepts, and requires the
+frontend to parse all of them.
 
 ## Author
 
@@ -286,9 +348,10 @@ The original source code and documentation in this repository are licensed
 under the **MIT License**; see [LICENSE](LICENSE).
 
 The compiler links [`go-mrbc`](https://github.com/onohiroki/go-mrbc)'s
-`bytecode` package (MIT). CPython (PSF-2.0) is invoked as a parser and test
-oracle but is not linked or redistributed. See
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and
+`bytecode` package (MIT) and [`grove`](https://github.com/ludo-technologies/grove)
+(MIT), which uses `golang.org/x/text` (BSD-3-Clause). CPython (PSF-2.0) is
+used only as a test oracle; its test suite is downloaded at test time and is
+not redistributed. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and
 [NOTICE](NOTICE).
 
 `.mrb` files generated from user Python programs are not claimed by this

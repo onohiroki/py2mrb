@@ -1,10 +1,15 @@
 # Examples
 
-These programs are the target for the first milestones. They cannot be
-compiled yet: `py2mrb` is in the design phase.
+These programs are the target for the first milestones. Syntax checking works
+now; code generation is in progress.
 
 ```sh
-# Planned, once M1/M2 land:
+py2mrb -c examples/hello.py
+```
+
+Planned once M1/M2 land:
+
+```sh
 py2mrb -o hello.mrb examples/hello.py
 gomruby -r runtime/pylib/pylib.mrb hello.mrb
 ```

@@ -1,6 +1,10 @@
 # ADR 0001: Python frontend
 
-- **Status:** Accepted (provisional for v0.x; revisit at v1.0)
+> **Status: Superseded by [ADR 0002](0002-pure-go-frontend.md).**
+> This ADR records the original CPython-bridge proposal. The project adopted a
+> pure-Go parser instead; ADR 0002 explains the comparison and decision.
+
+- **Status:** Superseded
 - **Date:** 2026-11-29
 - **Decision owner:** py2mrb maintainers
 

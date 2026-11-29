@@ -1,13 +1,13 @@
 # Architecture
 
-`py2mrb` compiles Python 3 source to mruby 4.0.0 bytecode. The compiler is
-written in Go and emits RITE 04.00 directly. The runtime side is the separate
-[`go-mrbvm`](https://github.com/onohiroki/go-mrbvm) repository; C mruby 4.0.0
-is the reference implementation.
+`py2mrb` compiles Python 3 source to mruby 4.0.0 bytecode. The compiler and
+parser are written in Go; bytecode is emitted directly. The runtime side is
+the separate [`go-mrbvm`](https://github.com/onohiroki/go-mrbvm) repository;
+C mruby 4.0.0 is the reference implementation.
 
-This document describes the design of the compiler. Nothing below is
-implemented yet beyond the public API skeleton; the milestone that delivers
-each part is listed in [roadmap.md](roadmap.md).
+This document describes the compiler design. The code generator is not
+implemented yet; the frontend is wired and covered by the CPython test-suite
+parse gate. Milestones are listed in [roadmap.md](roadmap.md).
 
 ## Pipeline
 
@@ -15,18 +15,15 @@ each part is listed in [roadmap.md](roadmap.md).
 Python source
     |
     v
-CPython ast  (v0 frontend)
-    |  JSON AST contract, versioned and fixture-tested
+grove  (pure-Go parser; CPython-compatible AST; Python 3.13 grammar)
+    |
     v
 frontend
-    |  decode, normalize, attach source positions
-    v
-syntax
-    |  typed Python AST model, independent of CPython structs
+    |  adapter, parser pinning, syntax-error location
     v
 analyze
     |  scopes and bindings, class and attribute analysis,
-    |  import graph, builtin resolution
+    |  import graph, builtin resolution, optional type hints
     v
 ir
     |  small Python-specific intermediate representation
@@ -49,186 +46,172 @@ RITE 04.00 (.mrb)
 go-mrbvm                      mruby 4.0.0
 ```
 
-The parser is the only non-Go stage in the default pipeline. The frontend
-boundary is an interface, so a pure-Go or WebAssembly parser can replace
-CPython without touching lowering or code generation. See
-[ADR 0001](adr/0001-python-frontend.md).
+There is no CPython process and no JSON AST in the build path. CPython is used
+only as the behavioral and parser oracle in tests.
 
 ## Package layout
 
-The planned layout separates the public API, the frontend contract, the
-compiler internals, and the runtime library:
-
 | Package | Responsibility |
 | --- | --- |
-| `py2mrb` (module root) | Public API: `Compile`, `Options`, version and target |
-| `cmd/py2mrb` | Command-line interface |
-| `frontend` | Parser interface and CPython process bridge |
-| `internal/pyast` | Decoder for the CPython JSON AST contract |
-| `internal/syntax` | Normalized Python AST used by lowering |
+| `py2mrb` (module root) | Public API: `Compile`, `Check`, `Options`, version and target |
+| `frontend` | `Parser` interface and the grove adapter |
 | `internal/analyze` | Scopes, bindings, classes, attributes, imports, builtins |
 | `internal/ir` | Small intermediate representation and printer |
 | `internal/codegen` | Assembler, register allocation, irep construction |
 | `runtime/pylib` | Ruby implementation of Python semantics and types |
+| `cmd/py2mrb` | Command-line interface |
 | `cmd/pycompat` | Differential runner against CPython |
-| `conformance` | Embedded execution corpus (planned, shared with tooling) |
+| `scripts` | CPython test-suite fetch and manifest tools |
 
-`internal/*` is private. The public contracts are the root package and the
-generated RITE bytecode. `frontend` is exported only so that alternative
-parsers can implement it; its AST contract is versioned separately from the
-public API.
+`internal/*` is private. The public contracts are the root package, the
+generated RITE bytecode, and the `frontend.Parser` seam. The frontend returns
+grove's `python/ast.Module`; that AST is the frontend contract consumed by
+analysis and lowering.
 
 ## Frontend
 
-### v0: CPython AST bridge
+### grove
 
-The v0 frontend runs a small, fixed Python program with the selected
-interpreter:
+[`grove`](https://github.com/ludo-technologies/grove) is a hand-written
+recursive-descent Python parser with no cgo. Its stated contract is that node
+names, fields, and positions match CPython's `ast` module. py2mrb pins a
+specific module version:
 
-```sh
-python3 -I -S -c '<ast dump script>' program.py
+```text
+github.com/ludo-technologies/grove v0.0.0-20260712160838-e7b607824808
 ```
 
-The script parses source with `ast.parse`, validates the interpreter version,
-and writes one JSON document to standard output. It never executes the input
-program.
+The adapter is intentionally small:
 
-The JSON contract is deliberately schema-light so that Python AST changes are
-visible in one adapter:
+- call `parser.Parse(src)`;
+- prefix syntax errors with the source filename;
+- hand the AST to analysis.
 
-```json
-{
-  "type": "BinOp",
-  "line": 3,
-  "col": 11,
-  "end_line": 3,
-  "end_col": 16,
-  "fields": {
-    "left":  {"type": "Constant", "line": 3, "col": 11, "end_line": 3, "end_col": 12,
-              "fields": {"value": {"kind": "int", "text": "1"}}},
-    "op":    {"type": "Add"},
-    "right": {"type": "Constant", "line": 3, "col": 15, "end_line": 3, "end_col": 16,
-              "fields": {"value": {"kind": "int", "text": "2"}}}
-  }
-}
-```
+`frontend.Parser` exists so a future parser can be substituted without
+touching lowering. Any replacement must produce an equivalent
+CPython-compatible AST, including positions.
 
-Rules:
+### Grammar target
 
-- Every AST node is an object with `type`, optional `line`/`col`/`end_line`/
-  `end_col`, and `fields`.
-- `fields` follows CPython's `_fields` names exactly.
-- Lists are JSON arrays; operator and context nodes have no fields.
-- Constants use a tagged value (`int`, `float`, `str`, `bool`, `none`,
-  `bytes`, `complex`, `ellipsis`) and carry integers and floats as decimal
-  text so that large values survive JSON.
-- A syntax error is returned as `{"error": {"type": "SyntaxError", ...}}`
-  with the CPython message and position, not as a traceback.
-- Interpreter versions older than 3.12 are rejected with a clear error.
+The v0.1 grammar target is **Python 3.13**. Constructs introduced only in
+Python 3.14 (t-strings and PEP 758 parenthesis-free `except` tuples) are
+rejected with a located error until the pinned parser supports them. This is
+an explicit boundary, not a silent fallback.
 
-The Go decoder in `internal/pyast` converts the generic document into
-`internal/syntax`. Golden JSON files from several Python versions are stored
-under `testdata/ast/`, so most frontend tests run without Python installed.
-The CPython-dependent tests are skipped when no suitable interpreter is
-found.
+The parser covers the full expression and statement grammar, including
+f-strings, positional-only and keyword-only parameters, walrus, comprehensions,
+`match`, `with`, `try`/`except*`, and PEP 695 type parameters. Whether a
+syntactically accepted construct is lowered depends on the milestone and the
+macro-language profile.
 
-### Version policy
+### Position contract
 
-The v0 frontend supports the Python 3.12 grammar and later. Tests record the
-interpreter version and compare normalized AST shapes across 3.12, 3.13,
-3.14, and the current development interpreter. A grammar change that cannot
-be adapted is reported as an unsupported-version error rather than
-miscompiled.
+grove follows CPython:
 
-### Replacement parser
+- line is 1-based;
+- column is a 0-based UTF-8 byte offset within the line;
+- spans are half-open `[start, end)`;
+- every expression and statement carries a span.
 
-`frontend.Parser` is the seam for a self-contained parser:
+Compiler diagnostics use the span start. Debug information records the line.
 
-```go
-type Parser interface {
-    Parse(ctx context.Context, filename string, src []byte) (*syntax.Module, error)
-}
-```
+### Parser validation
 
-A RustPython-based parser compiled to WebAssembly and run with `wazero`, in
-the style of `go-mrbc`'s embedded Prism, is the preferred v1.0 replacement. It
-keeps the compiler a single static Go binary and removes the CPython runtime
-dependency. The AST contract and all fixtures stay unchanged.
+grove's upstream tests compare its AST with CPython for the standard library.
+py2mrb adds an independent gate:
+
+1. `scripts/cpython-parse.sh` downloads the pinned CPython 3.13.7 source.
+2. `scripts/cpython_parse_manifest.py` lists every file under `Lib/test`
+   that CPython's `ast.parse` accepts, using `feature_version=(3, 13)`.
+3. `frontend.TestCPythonCorpus` parses every listed file.
+
+On the 3.13.7 test suite this gate covers **1,049 files**. Syntax-error
+fixtures and non-UTF-8 files are excluded by the manifest and reported.
+
+This gate verifies acceptance and located failures, not AST equality. AST
+equality is covered by grove's own golden corpus and by targeted py2mrb tests.
+
+### Parser upgrades
+
+Because the parser is an early-stage upstream project, upgrading it is a
+deliberate change:
+
+- bump the pseudo-version in one commit;
+- re-run `make cpython-parse` and the frontend tests;
+- record any new grammar or position differences;
+- update the grammar-target note if 3.14 support lands.
+
+If a required fix is unavailable upstream, py2mrb may pin a maintained fork
+under the same module path, with the divergence documented in ADR 0002.
 
 ## Syntax model
 
-`internal/syntax` is a hand-written Go model with explicit node types:
+py2mrb uses grove's typed AST directly rather than converting it into a second
+Python AST. This avoids duplicating roughly the whole `Python.asdl` surface
+and keeps positions identical to the parser.
 
-- `Module`, `FunctionDef`, `ClassDef`, `Lambda`, `Comprehension`
-- statements: `Assign`, `AugAssign`, `AnnAssign`, `If`, `While`, `For`,
-  `Return`, `Break`, `Continue`, `Pass`, `Delete`, `Assert`, `Try`, `Raise`,
-  `Import`, `ImportFrom`, `With`, `Match`
-- expressions: `Constant`, `Name`, `BinOp`, `UnaryOp`, `BoolOp`, `Compare`,
-  `Call`, `Attribute`, `Subscript`, `Slice`, `List`, `Tuple`, `Set`, `Dict`,
-  `IfExp`, `ListComp`, `SetComp`, `DictComp`, `GeneratorExp`, `JoinedStr`,
-  `FormattedValue`, `Starred`, `NamedExpr`, `Yield`, `YieldFrom`
-- `Position` and `Span` on every node.
+Consequences:
 
-The model is Python-specific, not a generic AST. It is independent of CPython
-struct versioning, so later parser replacements and test fixtures do not leak
-into lowering.
+- Analysis and lowering import `grove/python/ast`; they never import the
+  parser package.
+- The AST is treated as immutable. Analysis attaches information in side
+  tables keyed by node pointer.
+- A future parser replacement must either produce this AST or add a
+  conversion layer inside `frontend`.
 
-Annotations are parsed but ignored in v0. Python evaluates annotations at
+Annotations are parsed but ignored in v0.1. Python evaluates annotations at
 definition time and stores them in `__annotations__`; ignoring them is a
-documented divergence, not a silent assumption.
+documented divergence.
 
 ## Semantic analysis
 
-`internal/analyze` runs before lowering and produces annotations on the
-syntax tree plus side tables:
+`internal/analyze` runs before lowering and produces side tables:
 
 ### Scopes and bindings
 
 Python scoping rules are resolved here:
 
-- A function-local name is any name assigned anywhere in the function,
+- a function-local name is any name assigned anywhere in the function,
   including `for` targets, `with` targets, imports, and `except ... as`
-  targets.
-- `global` and `nonlocal` declarations change the binding kind.
-- Class bodies use a separate namespace and are not enclosing scopes for
-  nested functions; methods do not close over class-body locals.
-- Comprehension targets live in their own scope (Python 3).
-- Names not bound locally, globally, or nonlocally resolve to builtins if a
-  builtin exists; otherwise they are unresolved and produce a runtime
-  `NameError` only when the name is actually read.
+  targets;
+- `global` and `nonlocal` declarations change the binding kind;
+- class bodies use a separate namespace and are not enclosing scopes for
+  nested functions;
+- comprehension targets live in their own scope (Python 3);
+- names not bound locally, globally, or nonlocally resolve to builtins if a
+  builtin exists, otherwise they are unresolved and raise `NameError` at the
+  point of use.
 
-The result is a binding table per scope with one of: `Local`, `Free`,
-`Global`, `Nonlocal`, `Builtin`, `ClassAttr`, `ModuleAttr`.
+Each scope has a binding table with `Local`, `Free`, `Global`, `Nonlocal`,
+`Builtin`, `ClassAttr`, or `ModuleAttr`.
 
 ### Classes and attributes
 
 For each class the analyzer records:
 
-- the base list and whether inheritance is single (v0) or multiple (later);
-- method definitions and their Python names;
-- attributes assigned through the conventional instance parameter
-  (`self.x = ...` or the actual first parameter name) in any method;
+- bases and whether inheritance is single (v0.1) or multiple (later);
+- methods and their Python names;
+- attributes assigned through the instance parameter (`self.x = ...`);
 - class-body assignments and their mutability;
-- dunder methods that have a Ruby counterpart;
+- dunder methods that have a Ruby or `Py` counterpart;
 - decorators (`staticmethod`, `classmethod`, `property`, others);
-- dynamic attribute use (`getattr`, `setattr`, `__dict__`, unknown attribute
-  reads), which forces the slower instance-dictionary path.
+- dynamic attribute use (`getattr`, `setattr`, `__dict__`, unknown reads),
+  which forces the slower instance-dictionary path.
 
-Attribute names are mangled consistently (`end` is a Ruby keyword; `@end` is a
-valid instance variable, but `def end` is not). The analyzer keeps a
-Python-name to Ruby-name map for diagnostics and debug information.
+Attribute names are mangled consistently. Python allows identifiers such as
+`end`, which are Ruby keywords; instance variables (`@end`) are valid, but
+methods need a mangled Ruby name. The analyzer keeps a Python-name to
+Ruby-name map for diagnostics and debug information.
 
 ### Imports
 
 `import` and `from ... import` are resolved at compile time:
 
-- Standard modules available in the v0 runtime are mapped to `Py::Stdlib::*`
-  modules.
-- Project modules are found under the file's directory and each `-I` path,
-  parsed, and compiled.
-- The import graph must be acyclic in v0. A cycle that requires a partially
-  initialized module is rejected with a located error. Python allows such
-  cycles; supporting them is a later runtime-module feature.
+- standard modules available in the v0.1 runtime map to `Py::Stdlib::*`;
+- project modules are found under the file's directory and each `-I` path,
+  parsed, and compiled;
+- the import graph must be acyclic in v0.1; a cycle that requires a partially
+  initialized module is rejected with a located error;
 - `import *`, `__import__`, and `importlib` are rejected.
 
 The compiler emits a deterministic module order (dependencies first) as child
@@ -236,19 +219,18 @@ ireps; the top-level program initializes them in that order.
 
 ### Builtins and shadowing
 
-Builtin names are resolved only when no local, global, or imported binding
-shadows them. The builtin table is defined by `runtime/pylib`; an unknown
-builtin is a compile error at the use site.
+Builtin names resolve only when no local, global, or imported binding shadows
+them. The builtin table is defined by `runtime/pylib`; an unknown builtin is a
+compile error at the use site.
 
 ### Optional type hints
 
 The analyzer computes a best-effort static type for expressions: `int`,
 `float`, `bool`, `str`, `list`, `tuple`, `dict`, `set`, `range`, `none`, a
 user class, or `unknown`. This is not a type checker and never rejects a
-program. It only selects Python-semantics helpers and direct calls when the
+program. It selects Python-semantics helpers and direct calls when the
 receiver type is known; `unknown` falls back to runtime dispatch through
-`Py.call_method`. Assignments from literals, constructors, and builtins seed
-the types, and simple flow merging widens to `unknown`.
+`Py.call_method`.
 
 ## IR
 
@@ -263,6 +245,7 @@ constructs that have more than one surface form:
 - comprehensions become an immediately invoked closure with its own scope;
 - `try`/`except`/`else`/`finally` becomes a protected region with explicit
   handlers;
+- `with` becomes a protected region with `__enter__` / `__exit__` calls;
 - f-strings become concatenation of parts with `Py.str` / `Py.repr` /
   `Py.format`;
 - decorators become an ordered sequence of calls at definition time.
@@ -290,7 +273,7 @@ Each irep owns its register file:
 - temporaries are allocated from a stack above the locals;
 - `nlocals` covers the local range; `nregs` is the high-water mark.
 
-Python's `self` parameter is mapped to register 0 for instance methods. Other
+Python's `self` parameter maps to register 0 for instance methods. Other
 parameter names, including names that collide with Ruby keywords, are debug
 names only; register slots carry the semantics.
 
@@ -298,8 +281,9 @@ names only; register slots carry the semantics.
 
 A call site has three lowering forms:
 
-1. **Direct known call.** A call to a module function, method on `self`, class,
-   or imported name uses `SEND` with the receiver in the first register.
+1. **Direct known call.** A call to a module function, method on `self`,
+   class, or imported name uses `SEND` with the receiver in the first
+   register.
 2. **Dynamic call.** An arbitrary expression callee uses `Py.call(callee,
    arg_array)` or `Py.callv(callee, positional, keyword)`.
 3. **Keyword and splat calls.** Python evaluates arguments left to right and
@@ -325,10 +309,10 @@ operators:
 - booleans are integers in arithmetic;
 - `int` is arbitrary precision.
 
-The code generator lowers these to `Py.*` helpers (`Py.truthy`,
-`Py.eq`, `Py.div`, `Py.floordiv`, `Py.mod`, `Py.pow`, ...). The first backend
-does not specialize arithmetic opcodes; this matches `go-mrbc`'s
-correctness-first policy.
+The code generator lowers these to `Py.*` helpers (`Py.truthy`, `Py.eq`,
+`Py.div`, `Py.floordiv`, `Py.mod`, `Py.pow`, ...). The first backend does not
+specialize arithmetic opcodes; this matches `go-mrbc`'s correctness-first
+policy.
 
 ### Control flow and exceptions
 
@@ -343,6 +327,11 @@ Boolean expressions, `if`, `while`, and chained comparisons use labels plus
 - `finally` becomes an ensure entry;
 - `raise` becomes a call to `Py.raise`;
 - bare `raise` re-raises the current exception.
+
+`with` is lowered to a protected region: evaluate the context expression,
+call `__enter__`, bind the `as` target, run the body, and call `__exit__`
+with the exception triple. If `__exit__` returns true, the exception is
+suppressed; otherwise it is re-raised.
 
 Nested handlers are appended in the same order as `go-mrbc`'s compiler:
 inner entries later, because mruby searches the table backwards.
@@ -460,6 +449,21 @@ whose attributes cannot be resolved statically use a per-instance
 Method values (`obj.method` without a call) become `Py::BoundMethod`, and
 `Py.call` dispatches methods, procs, and bound methods uniformly.
 
+## CPython conformance
+
+CPython is not embedded, but its test suite is a first-class reference:
+
+- **Parse corpus:** every file under `Lib/test` that `ast.parse` accepts must
+  parse. Implemented in M1.
+- **Syntax corpus:** static `check_syntax_error` snippets from CPython tests
+  must be rejected at the same position. Planned in M2.
+- **Behavioral corpus:** selected CPython test modules run under a minimal
+  `unittest` / `test.support` shim, with a checked-in allowlist of methods.
+  Planned after v0.1, because the suite assumes CPython internals and a large
+  standard library.
+
+[Testing](testing.md) describes the harness and manifests.
+
 ## Error reporting
 
 Compile errors have one format:
@@ -468,10 +472,10 @@ Compile errors have one format:
 py2mrb: program.py:12:8: unsupported expression: match statement
 ```
 
-- CPython syntax errors are translated to the same format and keep the
-  original message and position.
-- Unsupported constructs name the construct and the milestone that will add
-  it where one is planned.
+- grove syntax errors are prefixed with the filename and keep the parser's
+  line and column.
+- Unsupported constructs name the construct and, where known, the milestone
+  that will add it.
 - The compiler never emits bytecode for a program with errors.
 
 Runtime errors are Python exception classes implemented by `pylib`, raised
@@ -489,7 +493,7 @@ binary, err := bytecode.DumpBinary(irep)
 ```
 
 Embed the resulting `.mrb` with `//go:embed` and execute it with `go-mrbvm`.
-The application does not link the compiler, CPython, or the Python source.
+The application does not link the compiler, the parser, or the Python source.
 `pylib.mrb` is embedded or shipped alongside the macro; bundling support is a
 later integration task.
 
@@ -501,17 +505,18 @@ APIs. The compiler does not add a sandbox of its own.
 
 ```text
 py2mrb ----imports----> go-mrbc/bytecode
+py2mrb ----imports----> grove/python/{parser,ast}
 py2mrb ----no import---> go-mrbc/internal/*
 py2mrb ----no import---> go-mrbvm
 ```
 
-The shared contract is RITE 04.00 and the `bytecode` package. py2mrb does not
-reuse `go-mrbc`'s internal IR or register compiler because both are private
-and encode Ruby semantics. Keeping a separate lowering layer makes Python
-semantics explicit and keeps the dependency one-way.
+The shared runtime contract is RITE 04.00 and the `bytecode` package. py2mrb
+does not reuse `go-mrbc`'s internal IR or register compiler because both are
+private and encode Ruby semantics.
 
-`go-mrbvm` is a test-time execution engine only. C mruby 4.0.0 is the
-reference for bytecode validity.
+The parser dependency is pinned. Its AST is CPython-shaped, but the parser
+package itself is used only by `frontend`; analysis and lowering depend on the
+AST types, not on parsing internals.
 
 ## Non-goals of the architecture
 
@@ -521,3 +526,5 @@ reference for bytecode validity.
 - No Python interpreter embedded in the compiler or the runtime.
 - No attempt to represent CPython's full object model (metaclasses,
   descriptors, C-level slots) at run time.
+- No support for `eval`, dynamic imports, concurrency, or third-party
+  packages in the macro-language profile.

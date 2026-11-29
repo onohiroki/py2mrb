@@ -4,43 +4,50 @@ py2mrb is developed in milestones. Each milestone ends with a runnable
 compiler slice, an executable conformance corpus, and a quality gate. The
 v0.1 release is the end of M5.
 
+The grammar target is **Python 3.13**, matching the pinned pure-Go parser.
+Python 3.14-only syntax is rejected until the parser supports it. The language
+profile is a closed-world macro DSL: no `eval`, dynamic imports, third-party
+packages, or concurrency.
+
 ## Milestone summary
 
 | Milestone | Theme | Outcome |
 | --- | --- | --- |
-| **M0** | Design | Architecture, semantics, roadmap, ADR, buildable skeleton |
+| **M0** | Design and parser selection | Architecture, semantics, roadmap, ADRs, buildable skeleton, pure-Go frontend |
 | **M1** | Frontend and first bytecode | `print`, literals, arithmetic, names, `if`, `while` run on go-mrbvm |
 | **M2** | Functions and data | `def`, calls, list/tuple/dict, `for`, strings, slicing, builtins |
-| **M3** | Objects and errors | Classes, inheritance, exceptions, project imports |
+| **M3** | Objects and errors | Classes, inheritance, exceptions, `with`, project imports |
 | **M4** | Pythonic features | Comprehensions, generators, decorators, `:=` |
 | **M5** | v0.1 | Stdlib subset, differential harness, CLI, docs, release |
 
 ```text
-M0 ──▶ M1 ──▶ M2 ──▶ M3 ──▶ M4 ──▶ M5 (v0.1) ──▶ v0.2 ──▶ v1.0
+M0 ──▶ M1 ──▶ M2 ──▶ M3 ──▶ M4 ──▶ M5 (v0.1) ──▶ v0.2 ──▶ v0.3 ──▶ v1.0
 ```
 
-Milestones are sequential, but parser replacement and runtime performance are
-parallel research tracks that do not block v0.1.
+Milestones are sequential. Parser upstream tracking and CPython behavioral
+test coverage are parallel workstreams that do not block v0.1, but the parser
+gate is part of every milestone.
 
-## M0 — Design (current)
+## M0 — Design and parser selection
 
-**Goal:** agree on the compiler shape before writing code.
+**Goal:** agree on the compiler shape and parser before writing code.
 
-Deliverables:
+Deliverables (completed):
 
-- this repository with the MIT license, notice, and third-party inventory;
+- repository with MIT license, notice, and third-party inventory;
 - [architecture.md](architecture.md), [semantics.md](semantics.md),
-  [testing.md](testing.md), and [ADR 0001](adr/0001-python-frontend.md);
-- a buildable skeleton (`py2mrb.Compile` returns `ErrNotImplemented`;
-  `py2mrb --version` works);
-- CI that runs `gofmt`, `go vet`, `go test`, and `go build`.
+  [testing.md](testing.md), and [ADR 0002](adr/0002-pure-go-frontend.md);
+- pure-Go `frontend` adapter over `grove`, with syntax checking;
+- `py2mrb -c` and `py2mrb --version`;
+- CPython 3.13 test-suite parse gate (1,049 files);
+- CI for `gofmt`, `go vet`, `go test`, `go build`, and the CPython gate.
 
 Exit criteria:
 
 - the pipeline, runtime boundary, and bytecode contract are documented;
 - every v0.1 feature has a designated milestone;
-- `make check` passes;
-- open design questions are recorded in the implementation plan.
+- `make check` and `make cpython-parse` pass;
+- parser choice and pinning are recorded.
 
 ## M1 — Frontend and first bytecode
 
@@ -48,17 +55,16 @@ Exit criteria:
 
 Work:
 
-- CPython AST dump script and JSON contract;
-- `internal/pyast` decoder and `internal/syntax` model;
-- `frontend` parser interface with interpreter discovery and version checks;
-- scope and binding analysis for module and function scopes;
-- `internal/ir` for constants, names, arithmetic, assignment, `if`, `while`,
+- `frontend`: keep the grove adapter stable; add `Parser` selection points
+  only where needed (completed);
+- `internal/analyze`: module and function scopes, local/builtin resolution,
+  source-position side tables;
+- `internal/ir`: constants, names, arithmetic, assignment, `if`, `while`,
   expression statements, and `print`;
 - `internal/codegen`: assembler, labels, register allocation, `ENTER`,
   `SEND`, pools, and `bytecode.Irep` construction;
-- `runtime/pylib` with `Py.print`, `Py.truthy`, and numeric helpers;
-- CLI: `-o`, `-c`, `-g` (line map), `--dump-pyast`, `--dump-ast`,
-  `--dump-ir`, `--dump-asm`, `--version`;
+- `runtime/pylib`: `Py.print`, `Py.truthy`, and numeric helpers;
+- CLI: `-o`, `-g` (line map), `--dump-ast`, `--dump-ir`, `--dump-asm`;
 - `py2mrb.Compile` returning a real irep.
 
 Exit criteria:
@@ -67,7 +73,8 @@ Exit criteria:
   `go-mrbvm`;
 - the same bytecode runs on mruby 4.0.0 for the subset;
 - compile errors carry file/line/column;
-- malformed AST JSON never panics (fuzz test);
+- the CPython 3.13 test-suite gate still passes;
+- malformed input never panics;
 - `gofmt`, `go vet`, and `go test ./...` pass.
 
 ## M2 — Functions and data
@@ -86,7 +93,10 @@ Work:
 - builtins: `len`, `range`, `enumerate`, `zip`, `map`, `filter`, `sorted`,
   `sum`, `min`, `max`, `abs`, `int`, `float`, `str`, `bool`, `list`,
   `tuple`, `dict`, `set`, `repr`, `round`, `pow`, `divmod`, `chr`, `ord`;
-- optional static type hints for helper selection.
+- optional static type hints for helper selection;
+- CPython syntax-error corpus: extract static `check_syntax_error` cases from
+  `test_grammar.py`, `test_syntax.py`, and f-string tests, and compare
+  rejection positions.
 
 Exit criteria:
 
@@ -95,19 +105,21 @@ Exit criteria:
 - the same corpus passes on mruby 4.0.0 except for cases that require the
   bigint gem, which are marked;
 - argument-binding error cases match Python `TypeError` behavior;
-- slicing and negative-index tests pass.
+- slicing and negative-index tests pass;
+- syntax-error snippets are rejected at the pinned positions.
 
-## M3 — Objects and errors
+## M3 — Objects, errors, and context managers
 
-**Goal:** compile class-based programs and exception handling.
+**Goal:** compile class-based programs, exception handling, and `with`.
 
 Work:
 
 - classes, single inheritance, `super()`, instance and class attributes;
-- `__init__` and the dunder set in [semantics.md](semantics.md) §12;
+- `__init__` and the dunder table in [semantics.md](semantics.md) §1.4;
 - `Py.construct`, `Py.getattr`, `Py.setattr`, `Py::BoundMethod`;
 - class attribute analysis and the dynamic-attribute fallback;
 - exception hierarchy, `raise`, `try`/`except`/`else`/`finally`, `assert`;
+- `with`, `__enter__`/`__exit__`, exception suppression, nested items;
 - catch handlers, `JMPUW`, ensure unwinding;
 - project module imports, `__name__`, and `math`/`sys` scaffolding;
 - `isinstance`, `issubclass`, `type`, `id`, `hash`, `callable`,
@@ -115,9 +127,10 @@ Work:
 
 Exit criteria:
 
-- a 35-program corpus covers inheritance, dunders, exception flow, and
-  multi-module programs;
+- a 35-program corpus covers inheritance, dunders, exception flow,
+  context managers, and multi-module programs;
 - `return`/`break`/`continue` inside `finally` behave like CPython;
+- `with` suppresses exceptions only when `__exit__` returns true;
 - uncaught exceptions exit non-zero with a located traceback on `go-mrbvm`;
 - import cycles are rejected with a clear error;
 - both VMs agree on the corpus (bigint-marked cases aside).
@@ -131,8 +144,7 @@ Work:
 - list/set/dict comprehensions and generator expressions with correct scope
   and evaluation order;
 - generator functions, `yield`, `yield from`, lazy iterators;
-- the built-in decorators `@staticmethod`, `@classmethod`, and `@property`,
-  applied at definition time; user decorators remain deferred;
+- decorators, including `@staticmethod`, `@classmethod`, `@property`;
 - assignment expressions (`:=`);
 - `reversed`, `format`, `bin`/`hex`/`oct`, `any`/`all` short-circuit
   behavior;
@@ -155,32 +167,35 @@ Work:
 - `cmd/pycompat`: run a program with CPython and with py2mrb + go-mrbvm, then
   compare stdout, stderr class, and exit status;
 - standard modules `math` and `sys` (`argv`, `exit`, `stdout`, `stderr`);
-- CLI compatibility: `-oFILE`, `-o -`, `--`, `-I`, `--python`, debug dumps;
+- CLI compatibility: `-oFILE`, `-o -`, `--`, `-I`;
 - debug information (`DBG`, `LVAR`) and source-mapped tracebacks;
 - `pylib.mrb` build target and loading instructions for `go-mrbvm` and
   mruby 4.0.0;
 - user documentation: support matrix, divergences, embedding guide, examples;
-- release checklist, `THIRD_PARTY_LICENSES.md`, and tagged module.
+- release checklist, `THIRD_PARTY_LICENSES.md`, and tagged module;
+- CPython behavioral harness spike: minimal `unittest`/`test.support` shim and
+  a first allowlist, even if only a handful of methods run.
 
 Exit criteria:
 
 - 100+ differential corpus programs pass on `go-mrbvm`;
 - the reference mruby run passes for all non-bigint cases;
 - no known miscompilation: every rejected case has a test and a message;
+- `make cpython-parse` passes;
 - `go install github.com/onohiroki/py2mrb/cmd/py2mrb@v0.1.0` works;
-- the README status no longer says "design phase".
+- the README status no longer says "in progress".
 
 ## After v0.1
 
 ### v0.2 — Control and compatibility
 
-- `with` (`__enter__`/`__exit__`, exception suppression);
 - `match` statements and patterns;
 - multiple inheritance and C3 MRO;
 - `bytes`/`bytearray` and text encodings;
 - additional standard modules (`json`, `re` where the VM regexp supports it);
 - exception chaining and better traceback formatting;
-- generator `send`/`throw`/`close`.
+- generator `send`/`throw`/`close`;
+- expansion of the CPython behavioral allowlist.
 
 ### v0.3 — Embedding and performance
 
@@ -188,15 +203,30 @@ Exit criteria:
 - host-function bindings for go-mrbvm;
 - native accelerators for hot `Py` helpers behind the same API;
 - static type analysis for direct method dispatch;
-- benchmark suite and performance budget.
+- benchmark suite and performance budget;
+- Python 3.14 grammar if the parser supports it.
 
-### v1.0 — Self-contained frontend
+### v1.0 — Broad compatibility
 
-- replace the CPython bridge with an embedded WebAssembly parser
-  (RustPython parser or equivalent) running under `wazero`;
-- keep the AST contract and fixtures unchanged;
-- one static Go binary with no Python dependency;
-- re-run the full differential corpus before tagging.
+- stable public API and parser pin;
+- a large, reviewed CPython behavioral corpus with pass/skip accounting;
+- documented upgrade path for the parser;
+- one static Go binary with no Python dependency.
+
+## CPython test-suite workstream
+
+CPython's tests are used in tiers, not compiled wholesale:
+
+| Tier | What runs | Status |
+| --- | --- | --- |
+| A. Parse acceptance | every parseable file in CPython 3.13.7 `Lib/test` | Implemented in M1 |
+| B. Syntax errors | static `check_syntax_error` snippets and positions | M2 |
+| C. Behavior | selected test modules under a `unittest`/`test.support` shim, with an allowlist | v0.2 onward |
+
+Tier A is a hard gate. Tier B starts with snippets that are constant strings
+in `test_grammar.py`, `test_syntax.py`, and the f-string tests. Tier C must
+account for every test method as pass or skipped with a reason, following the
+manifest style used by `go-mrbvm` for the official mruby tests.
 
 ## Quality gates
 
@@ -204,20 +234,22 @@ Every milestone must satisfy:
 
 1. `gofmt -l .` is empty and `go vet ./...` passes.
 2. `go test ./...` passes, including golden IR/asm tests.
-3. The milestone corpus passes on `go-mrbvm`.
-4. The reference mruby run passes for cases not marked as requiring bigint.
-5. Every new syntax node has a rejection test or a codegen test.
-6. No compiler panic on malformed AST JSON or malformed Python source.
-7. New semantics rows in [semantics.md](semantics.md) have corpus cases.
+3. `make cpython-parse` passes.
+4. The milestone corpus passes on `go-mrbvm`.
+5. The reference mruby run passes for cases not marked as requiring bigint.
+6. Every new syntax node has a rejection test or a codegen test.
+7. No compiler panic on malformed Python source.
+8. New semantics rows in [semantics.md](semantics.md) have corpus cases.
 
 ## Risks and mitigation
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| CPython AST changes | Frontend breakage | pinned contract, golden fixtures, CI across 3.12–current |
+| Parser is early-stage | Blocking bug or regression | pin pseudo-version, CPython gate, tiny adapter, documented fork path |
+| Parser lacks 3.14 syntax | Modern code rejected | state the 3.13 target clearly; upgrade when upstream supports it |
 | Python/Ruby semantic gaps | Wrong output | explicit `Py` helpers, differential corpus, no silent fallbacks |
 | Big integers on C mruby | Wrong numeric results | require bigint gem for reference runs; mark cases |
 | Dict/set key model | Subtle container bugs | single `Py.hash_key` implementation, property-style tests |
 | Generator/Fiber cost | Slow or leaking programs | lazy corpus, bounded-memory tests, VM limits |
-| Unsupported constructs | User confusion | located errors naming the construct and milestone |
+| CPython tests assume internals | Behavioral suite is hard | tiered approach, allowlists, skip reasons |
 | Scope creep | v0.1 slips | fixed v0.1 matrix; deferred list in semantics §17 |
