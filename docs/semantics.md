@@ -585,9 +585,10 @@ metadata:
 8. Unicode case mapping and float formatting may differ in edge cases.
 9. Recursion depth, memory limits, and integer-to-string conversion limits
    are imposed by the VM, not by CPython's defaults.
-10. `__cause__` and `__context__` are populated for explicit `raise ... from`
-    and for raises inside an `except` handler; traceback formatting and
-    `__traceback__` are still limited.
+10. `__cause__`, `__context__`, and `__traceback__` are populated for Python
+    exceptions raised explicitly or through the call helpers. The `traceback`
+    module formats frames with definition lines; per-statement lines and
+    native VM errors are still approximate.
 11. `sys.exit` and `open` are mediated by the VM's sandbox.
 12. Multiple-inheritance MRO beyond the first base, metaclasses,
     descriptors, and `__slots__` are not supported.

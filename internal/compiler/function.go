@@ -291,6 +291,18 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		s.emitMove(s.locals[kwArg.Arg], value)
 	}
 
+	if !containsYield(def.Body) {
+		nameReg := s.alloc(1)
+		c.compileStringLiteral(s, nameReg, def.Name)
+		fileReg := s.alloc(1)
+		c.compileStringLiteral(s, fileReg, c.file)
+		lineReg := s.alloc(1)
+		c.compileInteger(s, lineReg, int64(def.Pos().Line))
+		out := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "push_frame", []int{nameReg, fileReg, lineReg}, out)
+		s.hasFrame = true
+	}
+
 	if containsYield(def.Body) {
 		copyParams := append(append([]*ast.Arg{}, params...), kwOnly...)
 		if restParam != nil {
@@ -320,6 +332,10 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		c.compileStmt(s, stmt)
 	}
 	if c.err == nil {
+		if s.hasFrame {
+			out := s.alloc(1)
+			c.emitModuleCall(s, "PyCall", "pop_frame", []int{}, out)
+		}
 		s.emit(bytecode.OpRETNIL)
 	}
 	if err := s.finish(); err != nil {

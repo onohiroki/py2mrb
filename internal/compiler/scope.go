@@ -43,6 +43,7 @@ type scope struct {
 	// yieldSlot is the yielder register in a generator block, or -1.
 	yieldSlot int
 	generator bool
+	hasFrame  bool
 	// globalNames are names declared global in this function.
 	globalNames map[string]bool
 	// nonlocalNames are names declared nonlocal in this function.

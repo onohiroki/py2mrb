@@ -71,6 +71,10 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			c.emitModuleCall(s, "PyCall", "generator_return", []int{dst}, out)
 			return
 		}
+		if s.hasFrame {
+			out := s.alloc(1)
+			c.emitModuleCall(s, "PyCall", "pop_frame", []int{}, out)
+		}
 		s.emit(bytecode.OpRETURN, uint32(dst))
 	case *ast.FunctionDef:
 		c.compileFunctionDef(s, st, false)
@@ -568,6 +572,8 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 		return
 	}
 
+	depth := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "frame_depth", []int{}, depth)
 	beginLabel := s.asm.newLabel()
 	after := s.asm.newLabel()
 	s.emit(bytecode.OpNOP)
@@ -596,7 +602,7 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 		}
 		s.asm.jmp(after)
 		s.asm.bind(rescueTarget)
-		c.compileHandlers(s, e, after)
+		c.compileHandlers(s, e, after, depth)
 	}
 
 	if hasFinally {
@@ -614,9 +620,13 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	}
 }
 
-func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label) {
+func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth int) {
 	exc := s.alloc(1)
 	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	clearOut := s.alloc(1)
+	clearName := s.alloc(1)
+	c.compileStringLiteral(s, clearName, s.methodName)
+	c.emitModuleCall(s, "PyCall", "clear_to", []int{clearName}, clearOut)
 	sp0 := s.sp
 	for _, handler := range e.Handlers {
 		bodyLabel := s.asm.newLabel()

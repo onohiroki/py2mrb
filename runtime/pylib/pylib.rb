@@ -62,6 +62,14 @@ module Py
     def py_suppress_context=(value)
       @py_suppress_context = value
     end
+
+    def py_traceback
+      @py_traceback
+    end
+
+    def py_traceback=(value)
+      @py_traceback = value
+    end
   end
   class Exception < BaseException; end
   class ArithmeticError < Exception; end
@@ -2402,6 +2410,8 @@ module Py
       ::EnumShim
     when "datetime"
       ::DatetimeModule
+    when "traceback"
+      ::TracebackModule
     when "builtins"
       Py::Builtins
     when "unittest"
@@ -4938,6 +4948,7 @@ module Py
       if exception.py_context.nil?
         exception.py_context = PyCall.current_exception
       end
+      PyCall.annotate(exception)
       raise exception
     end
     if exception.is_a?(Class) || exception.is_a?(Exception)
@@ -5004,6 +5015,8 @@ module Py
         return object.py_context
       elsif name == "__suppress_context__"
         return object.py_suppress_context
+      elsif name == "__traceback__"
+        return object.py_traceback
       end
     end
     if object.is_a?(NamedTupleBase)
@@ -5338,6 +5351,8 @@ module Py
       raise Py::OverflowError, error.to_s
     rescue NoMethodError => error
       raise Py::TypeError, error.to_s
+    rescue Py::Exception => error
+      raise PyCall.annotate(error)
     end
   end
 
@@ -5351,6 +5366,8 @@ module Py
       raise Py::OverflowError, error.to_s
     rescue NoMethodError => error
       raise Py::TypeError, error.to_s
+    rescue Py::Exception => error
+      raise PyCall.annotate(error)
     end
   end
 
@@ -5581,6 +5598,8 @@ module Py
       raise Py::OverflowError, error.to_s
     rescue NoMethodError => error
       raise Py::TypeError, error.to_s
+    rescue Py::Exception => error
+      raise PyCall.annotate(error)
     end
   end
 
@@ -7982,6 +8001,24 @@ module Py
   GeneratorExit = ::GeneratorExit
 end
 
+class TracebackFrame
+  attr_reader :filename, :lineno, :name
+
+  def initialize(filename, lineno, name)
+    @filename = filename
+    @lineno = lineno
+    @name = name
+  end
+
+  def to_s
+    "  File \"" + @filename.to_s + "\", line " + @lineno.to_s + ", in " + @name.to_s
+  end
+
+  def inspect
+    to_s
+  end
+end
+
 class GeneratorReturnSignal < Exception
   attr_reader :value
 
@@ -8156,6 +8193,73 @@ class PyGenerator
 
   def inspect
     to_s
+  end
+end
+
+module TracebackModule
+  def self.format_frame(frame)
+    "  File \"" + frame.filename.to_s + "\", line " + frame.lineno.to_s +
+      ", in " + frame.name.to_s
+  end
+
+  def self.format_traceback(tb)
+    return "" if tb.nil?
+    frames = Py.to_array(tb)
+    return "" if frames.empty?
+    out = "Traceback (most recent call last):"
+    frames.each { |frame| out += "\n" + format_frame(frame) }
+    out
+  end
+
+  def self.format_exception_only(exception)
+    if exception.is_a?(Py::BaseException)
+      message = Py.str(exception)
+      name = Py.class_name(exception.class)
+      return message == "" ? name : name + ": " + message
+    end
+    Py.str(exception)
+  end
+
+  def self.format_exception(exception)
+    text = format_traceback(exception.is_a?(Py::BaseException) ? exception.py_traceback : nil)
+    text += "\n" if !text.empty?
+    text + format_exception_only(exception)
+  end
+
+  def self.format_exc
+    exception = PyCall.last_exception
+    return "NoneType: None" if exception.nil?
+    format_exception(exception)
+  end
+
+  def self.print_tb(tb, limit = nil)
+    text = format_traceback(tb)
+    STDERR.puts(text) unless text.empty?
+    nil
+  end
+
+  def self.print_exception(exception, limit = nil)
+    STDERR.puts(format_exception(exception))
+    nil
+  end
+
+  def self.print_exc(limit = nil)
+    STDERR.puts(format_exc)
+    nil
+  end
+
+  def self.extract_tb(tb)
+    return [] if tb.nil?
+    Py.to_array(tb)
+  end
+
+  def self.extract_stack
+    PyCall.frames.dup
+  end
+
+  def self.clear_frames
+    PyCall.frames.clear
+    nil
   end
 end
 
@@ -8352,7 +8456,9 @@ module PyCall
   end
 
   def self.missing_arg(name)
-    raise Py::TypeError, "missing required argument: '" + name.to_s + "'"
+    error = Py::TypeError.new("missing required argument: '" + name.to_s + "'")
+    annotate(error)
+    raise error
   end
 
   def self.set_kw(pairs, name, value)
@@ -8465,6 +8571,76 @@ module PyCall
     @exception_stack ||= []
   end
 
+  def self.frames
+    @frames ||= []
+  end
+
+  def self.push_frame(name, file, line)
+    frames << TracebackFrame.new(file, line, name)
+    nil
+  end
+
+  def self.pop_frame
+    frames.pop
+    nil
+  end
+
+  def self.snapshot_frames
+    Py.tuple(frames.dup)
+  end
+
+  def self.frame_depth
+    frames.length
+  end
+
+  def self.clear_frames
+    frames.clear
+    nil
+  end
+
+  def self.clear_to(name)
+    if name.nil? || name == ""
+      frames.clear
+      return nil
+    end
+    index = -1
+    i = frames.length - 1
+    while i >= 0
+      if frames[i].name == name
+        index = i
+        break
+      end
+      i -= 1
+    end
+    if index < 0
+      frames.clear
+    else
+      while frames.length > index + 1
+        frames.pop
+      end
+    end
+    nil
+  end
+
+  def self.restore_frames(depth)
+    while frames.length > depth
+      frames.pop
+    end
+    nil
+  end
+
+  def self.annotate(error)
+    if error.is_a?(Py::BaseException) && error.py_traceback.nil?
+      error.py_traceback = snapshot_frames
+      @last_exception = error
+    end
+    error
+  end
+
+  def self.last_exception
+    @last_exception
+  end
+
   def self.generator_return(value)
     raise GeneratorReturnSignal.new(value)
   end
@@ -8482,6 +8658,7 @@ module PyCall
     if exception.is_a?(Py::BaseException)
       exception.py_cause = cause
       exception.py_suppress_context = cause.nil?
+      annotate(exception)
     end
     raise exception
   end
