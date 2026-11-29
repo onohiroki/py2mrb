@@ -545,7 +545,9 @@ module Py
     return false if value.nil? || value == false
     if value.is_a?(Integer) || value.is_a?(Float)
       value != 0
-    elsif value.is_a?(String) || value.is_a?(Array) || value.is_a?(Hash) ||
+    elsif value.is_a?(String)
+      char_length(value) > 0
+    elsif value.is_a?(Array) || value.is_a?(Hash) ||
           value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
           value.is_a?(Py::Set) || value.is_a?(Py::Range)
       value.length > 0
@@ -779,11 +781,47 @@ module Py
     if value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
        value.is_a?(Py::Set) || value.is_a?(Py::Range) ||
        value.is_a?(Py::View) ||
-       value.is_a?(Array) || value.is_a?(String) || value.is_a?(Hash)
+       value.is_a?(Array) || value.is_a?(Hash)
       value.length
+    elsif value.is_a?(String)
+      char_length(value)
     else
       value.length
     end
+  end
+
+  def self.char_length(value)
+    utf8_chars(value).length
+  end
+
+  def self.char_at(value, index)
+    chars = utf8_chars(value)
+    length = chars.length
+    real = index
+    real += length if real < 0
+    raise Py::IndexError, "string index out of range" if real < 0 || real >= length
+    chars[real]
+  end
+
+  def self.utf8_chars(value)
+    result = []
+    index = 0
+    size = value.bytesize
+    while index < size
+      byte = value.getbyte(index)
+      if byte < 0x80
+        width = 1
+      elsif byte < 0xE0
+        width = 2
+      elsif byte < 0xF0
+        width = 3
+      else
+        width = 4
+      end
+      result << value.byteslice(index, width)
+      index += width
+    end
+    result
   end
 
   def self.seq(value)
@@ -810,9 +848,7 @@ module Py
     if value.is_a?(Array)
       value
     elsif value.is_a?(String)
-      result = []
-      value.each_char { |ch| result << ch }
-      result
+      utf8_chars(value)
     elsif value.is_a?(Py::Dict)
       value.key_list.dup
     elsif value.is_a?(Py::View)
@@ -897,7 +933,7 @@ module Py
     if value.is_a?(Py::Set)
       raise Py::TypeError, "'Py::Set' object is not subscriptable"
     end
-    if value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
+    if value.is_a?(Array) || value.is_a?(Py::Tuple) ||
        value.is_a?(Py::Range)
       length = value.length
       real = index
@@ -906,6 +942,9 @@ module Py
         raise Py::IndexError, "index out of range"
       end
       return value[real]
+    end
+    if value.is_a?(String)
+      return char_at(value, index)
     end
     value[index]
   end
@@ -918,7 +957,10 @@ module Py
       value[index] = item
       return item
     end
-    if value.is_a?(Array) || value.is_a?(String)
+    if value.is_a?(String)
+      raise Py::TypeError, "'str' object does not support item assignment"
+    end
+    if value.is_a?(Array)
       length = value.length
       real = index
       real += length if real < 0
@@ -1117,6 +1159,15 @@ module Py
 
   def self.format_value(value, spec)
     return str(value) if spec.nil? || spec == ""
+    if spec.end_with?("#x")
+      return "0x" + value.to_i.to_s(16)
+    elsif spec.end_with?("#X")
+      return "0X" + value.to_i.to_s(16).upcase
+    elsif spec.end_with?("#o")
+      return "0o" + value.to_i.to_s(8)
+    elsif spec.end_with?("#b")
+      return "0b" + value.to_i.to_s(2)
+    end
     if spec.length > 2 && spec[0, 1] == "0"
       type = spec[spec.length - 1, 1]
       width = spec[1, spec.length - 2].to_i
@@ -1716,8 +1767,8 @@ module Py
   end
 
   def self.isinstance(value, classes)
-    if classes.is_a?(Array)
-      classes.each do |cls|
+    if classes.is_a?(Array) || classes.is_a?(Py::Tuple)
+      classes.to_a.each do |cls|
         return true if isinstance(value, cls)
       end
       return false
