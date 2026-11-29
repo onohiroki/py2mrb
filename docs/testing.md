@@ -100,6 +100,23 @@ project uses three tiers instead.
 Implemented as the corpus above. It is the broadest use of CPython's tests and
 runs on every CI build.
 
+### Current measured coverage
+
+Baseline measured against CPython **3.13.7** (`Lib/test`, 1,049 parseable
+files), 2026-11-29:
+
+| Stage | Result | Notes |
+| --- | --- | --- |
+| Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
+| Compile as-is | 62 / 1,049 (5.9%) | 949 fail on unavailable stdlib imports, 26 on relative imports, 9 on unsupported syntax, 3 on profile policy, 1 other |
+| Compile excluding import failures | 62 / 74 (83.8%) | shows the compiler subset once imports are removed from the denominator |
+| Smoke-run of compilable files | 56 / 62 exact stdout+exit | mostly helper/`__init__` modules; **not** an official unittest pass rate |
+
+The smoke-run is not a claim that CPython's tests pass. Most CPython test
+modules cannot yet compile because they import `unittest`, `test.support`, and
+the standard library. Tier B and Tier C below are the path to a real
+behavioral pass rate.
+
 ### Tier B — syntax errors
 
 Planned for M2. Static snippets from the suite are checked against the
