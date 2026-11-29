@@ -63,6 +63,14 @@ module Py
       @py_suppress_context = value
     end
 
+    def py_original
+      @py_original
+    end
+
+    def py_original=(value)
+      @py_original = value
+    end
+
     def py_traceback
       @py_traceback
     end
@@ -4962,7 +4970,12 @@ module Py
   end
 
   def self.reraise
-    raise
+    exception = PyCall.current_exception
+    if exception.nil?
+      raise Py::RuntimeError, "No active exception to reraise"
+    end
+    PyCall.annotate(exception)
+    raise exception
   end
 
   def self.constant_name?(name)
@@ -5244,7 +5257,12 @@ module Py
       loop do
         begin
           if sent.is_a?(GeneratorSentException)
-            item = value.py_throw(sent.exception)
+            thrown = sent.exception
+            if thrown.respond_to?(:py_original) && !thrown.py_original.nil?
+              item = value.py_throw(thrown.py_original)
+            else
+              item = value.py_throw(thrown)
+            end
           else
             item = value.py_send(sent)
           end
@@ -8026,6 +8044,8 @@ class GeneratorSentException
   end
 end
 
+class GeneratorThrownValue < Py::BaseException; end
+
 class GeneratorThrowSignal
   attr_reader :exception
 
@@ -8108,6 +8128,7 @@ class PyGenerator
   end
 
   def py_throw(exception_type, value = nil)
+    original = exception_type
     exception = if exception_type.is_a?(Py::BaseException)
       exception_type
     elsif exception_type.is_a?(Class)
@@ -8119,8 +8140,9 @@ class PyGenerator
         exception_type.new(value)
       end
     else
-      Py::TypeError.new("exceptions must derive from BaseException")
+      GeneratorThrownValue.new(exception_type.to_s)
     end
+    exception.py_original = original if exception.respond_to?(:py_original=)
     if !@started
       @closed = true
       raise exception
@@ -9264,6 +9286,17 @@ module PyCall
     @exception_stack ||= []
   end
 
+  def self.exception_depth
+    exception_stack.length
+  end
+
+  def self.restore_exceptions(depth)
+    while exception_stack.length > depth
+      exception_stack.pop
+    end
+    nil
+  end
+
   def self.frames
     @frames ||= []
   end
@@ -9390,7 +9423,7 @@ module PyCall
     if exception.is_a?(Py::BaseException)
       exception.py_cause = cause
       exception.py_suppress_context = cause.nil?
-      annotate(exception)
+      PyCall.annotate(exception)
     end
     raise exception
   end

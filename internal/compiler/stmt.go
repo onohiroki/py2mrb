@@ -582,6 +582,8 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 
 	depth := s.alloc(1)
 	c.emitModuleCall(s, "PyCall", "frame_depth", []int{}, depth)
+	excDepth := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "exception_depth", []int{}, excDepth)
 	beginLabel := s.asm.newLabel()
 	after := s.asm.newLabel()
 	s.emit(bytecode.OpNOP)
@@ -610,7 +612,7 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 		}
 		s.asm.jmp(after)
 		s.asm.bind(rescueTarget)
-		c.compileHandlers(s, e, after, depth)
+		c.compileHandlers(s, e, after, depth, excDepth)
 	}
 
 	if hasFinally {
@@ -628,9 +630,11 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	}
 }
 
-func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth int) {
+func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth, excDepth int) {
 	exc := s.alloc(1)
 	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	restoreExc := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "restore_exceptions", []int{excDepth}, restoreExc)
 	annotateOut := s.alloc(1)
 	c.emitModuleCall(s, "PyCall", "annotate", []int{exc}, annotateOut)
 	clearOut := s.alloc(1)
