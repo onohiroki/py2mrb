@@ -78,6 +78,13 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 	}
 	top := c.newScope(nil, scopeTop)
 	top.info = c.info
+	beginLabel := top.asm.newLabel()
+	rescueEnd := top.asm.newLabel()
+	rescueTarget := top.asm.newLabel()
+	afterLabel := top.asm.newLabel()
+	top.emit(bytecode.OpNOP)
+	top.asm.bind(beginLabel)
+	top.asm.addCatch(bytecode.CatchRescue, beginLabel, rescueEnd, rescueTarget)
 
 	for _, unit := range c.units {
 		savedFile := c.file
@@ -115,6 +122,15 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 	if c.err != nil {
 		return nil, c.err
 	}
+	top.asm.bind(rescueEnd)
+	top.asm.jmp(afterLabel)
+	top.asm.bind(rescueTarget)
+	uncaught := top.alloc(1)
+	top.emit(bytecode.OpEXCEPT, uint32(uncaught))
+	printOut := top.alloc(1)
+	c.emitModuleCall(top, "PyCall", "print_uncaught", []int{uncaught}, printOut)
+	top.emit(bytecode.OpRAISEIF, uint32(uncaught))
+	top.asm.bind(afterLabel)
 	dst := top.alloc(1)
 	top.emit(bytecode.OpLOADNIL, uint32(dst))
 	top.emit(bytecode.OpRETURN, uint32(dst))

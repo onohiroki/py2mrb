@@ -593,7 +593,8 @@ metadata:
 10. `__cause__`, `__context__`, and `__traceback__` are populated for Python
     exceptions raised explicitly or through the call helpers. The `traceback`
     module uses statement-level line tracking for generated functions;
-    native VM errors are annotated when they reach a Python `except` handler.
+    runtime/helper errors are annotated when they reach a Python `except`
+    handler or the top-level uncaught handler.
 11. `sys.exit` and `open` are mediated by the VM's sandbox.
 12. Multiple-inheritance MRO beyond the first base, metaclasses,
     descriptors, and `__slots__` are not supported.

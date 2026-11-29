@@ -9382,6 +9382,18 @@ module PyCall
     nil
   end
 
+  def self.print_uncaught(exception)
+    if exception.is_a?(Py::BaseException)
+      annotate(exception)
+      unless exception.is_a?(Py::SystemExit) || exception.is_a?(Py::KeyboardInterrupt)
+        $stderr.puts(TracebackModule.format_exception(exception))
+      end
+    else
+      $stderr.puts(exception.class.to_s + ": " + exception.message.to_s)
+    end
+    nil
+  end
+
   def self.annotate(error)
     if error.is_a?(Py::BaseException) && error.py_traceback.nil?
       error.py_traceback = snapshot_frames
