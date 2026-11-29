@@ -6,7 +6,7 @@ GOMRUBY ?= gomruby
 MRUBY ?=
 BINARY ?= bin/py2mrb
 
-.PHONY: build test pylib corpus cpython-parse fmt vet check clean
+.PHONY: build test pylib corpus verify cpython-parse fmt vet check clean
 
 build:
 	$(GO) build -o $(BINARY) ./cmd/py2mrb
@@ -22,6 +22,10 @@ pylib:
 # Compile and run the conformance corpus. Set GOMRUBY and optionally MRUBY.
 corpus: build
 	GOMRUBY="$(GOMRUBY)" MRUBY="$(MRUBY)" ./scripts/run-corpus.sh
+
+# Compile one program and run it on mruby (and go-mrbvm when GOMRUBY is set).
+verify: build pylib
+	MRUBY="$(MRUBY)" GOMRUBY="$(GOMRUBY)" ./scripts/verify.sh
 
 # Parse the pinned CPython 3.13 test suite with the pure-Go frontend.
 cpython-parse:

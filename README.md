@@ -329,8 +329,16 @@ make build          # build bin/py2mrb
 make test           # go test ./...
 make check          # gofmt, go vet, go test
 make pylib          # build runtime/pylib/pylib.mrb (needs gomrbc)
+make verify         # compile one program and run it on mruby (and go-mrbvm)
 make corpus         # compile and run testdata/programs on go-mrbvm
 make cpython-parse  # download CPython 3.13.7 and parse its test suite
+```
+
+End-to-end verification on both VMs:
+
+```sh
+GOMRBC=/path/to/gomrbc \
+MRUBY=mruby GOMRUBY=/path/to/gomruby make verify
 ```
 
 Run the corpus on both VMs:

@@ -276,8 +276,16 @@ make build          # bin/py2mrb をビルド
 make test           # go test ./...
 make check          # gofmt、go vet、go test
 make pylib          # pylib.mrb をビルド（gomrbc が必要）
+make verify         # 1 本のプログラムをコンパイルして mruby／go-mrbvm で実行
 make corpus         # コーパスを go-mrbvm で実行
 make cpython-parse  # CPython 3.13.7 を取得し、テストスイートをパース
+```
+
+両 VM でのエンドツーエンド検証:
+
+```sh
+GOMRBC=/path/to/gomrbc \
+MRUBY=mruby GOMRUBY=/path/to/gomruby make verify
 ```
 
 両 VM でコーパスを実行:

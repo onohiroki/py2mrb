@@ -222,6 +222,17 @@ GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
 optionally mruby 4.0.0, and compares stdout byte for byte with the stored
 `stdout.txt` generated from CPython. The current corpus passes on both VMs.
 
+For a single end-to-end smoke test:
+
+```sh
+GOMRBC=/path/to/gomrbc \
+MRUBY=mruby GOMRUBY=/path/to/gomruby make verify
+```
+
+`scripts/verify.sh` compiles a program using functions, classes, exceptions,
+comprehensions, generators, formatting, and `match`, checks the `RITE` header,
+runs it on both VMs, and compares the output byte for byte.
+
 ## Differential harness (`cmd/pycompat`)
 
 ```sh
