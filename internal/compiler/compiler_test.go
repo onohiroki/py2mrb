@@ -36,10 +36,10 @@ func TestCompileRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCompileUnsupportedMatch(t *testing.T) {
-	_, err := compileSource(t, "match x:\n    case 1:\n        pass\n")
-	if err == nil || !strings.Contains(err.Error(), "match") {
-		t.Fatalf("err = %v, want a match error", err)
+func TestCompileUnsupportedMultipleInheritance(t *testing.T) {
+	_, err := compileSource(t, "class C(A, B):\n    pass\n")
+	if err == nil || !strings.Contains(err.Error(), "multiple inheritance") {
+		t.Fatalf("err = %v, want a multiple-inheritance error", err)
 	}
 }
 

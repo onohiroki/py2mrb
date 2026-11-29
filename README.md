@@ -168,23 +168,26 @@ The current compiler implements:
 | Expressions | literals, names, arithmetic, comparisons, boolean operators, calls, attributes, subscripts, slicing, f-strings |
 | Statements | assignment (including unpacking and augmented assignment), `if`/`elif`/`else`, `while`, `for`, `for`/`else`, `while`/`else`, `break`, `continue`, `pass`, `del`, `assert` |
 | Functions | `def`, positional/default/`*args` parameters, keyword calls to statically known functions, `return`, recursion, closures, `nonlocal`, `lambda` |
-| Data | arbitrary-precision `int`, `float`, `bool`, `None`, `str`, `list`, `tuple`, `dict`, `set`, slicing, list/dict comprehensions |
-| Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods, `super().__init__()` |
+| Data | arbitrary-precision `int`, `float`, `bool`, `None`, `str`, `list`, `tuple`, `dict`, `set`, slicing, list/dict/set comprehensions |
+| Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods, `super()` for the current method |
 | Decorators | `@staticmethod`, `@classmethod`, `@property` |
 | Context managers | `with`, `__enter__`, `__exit__`, exception suppression |
 | Exceptions | `try`/`except`/`else`/`finally`, `raise`, built-in exception hierarchy |
+| Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |
+| Generators | generator functions with `yield`/`yield from`; generator expressions are eager iterators |
 | Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
 | Modules | project free imports are deferred; `math` and `sys` (`argv`, `exit`) are available |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Deferred: generators (`yield`), `match`, `**kwargs` and keyword-only
-parameters, multiple inheritance and C3 MRO, comprehensions for sets, project
-module imports, `bytes`/`bytearray`, async, threads, and most of the standard
-library.
+Deferred: generator `send`/`throw`/`close`, `**kwargs` and keyword-only
+parameters, match rest/positional-class patterns, multiple inheritance and C3
+MRO, project module imports, `bytes`/`bytearray`, async, threads, and most of
+the standard library.
 
 Known divergences include CPython's 17-digit shortest float repr (the runtime
 uses the VM's shorter representation), `reversed()` returning a list instead of
-an iterator, and the lack of CPython-style traceback formatting.
+an iterator, eager generator expressions, and the lack of CPython-style
+traceback formatting.
 
 ## Example
 

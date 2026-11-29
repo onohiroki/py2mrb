@@ -150,21 +150,25 @@ go-mrbvm                      mruby 4.0.0
 | 式 | リテラル、名前、算術、比較、論理演算、呼び出し、属性、添字、スライス、f-string |
 | 文 | 代入（多重代入・複合代入）、`if`/`elif`/`else`、`while`、`for`、`for`/`else`、`while`/`else`、`break`、`continue`、`pass`、`del`、`assert` |
 | 関数 | `def`、位置引数・デフォルト引数・`*args`、静的既知関数へのキーワード呼び出し、`return`、再帰、クロージャ、`nonlocal`、`lambda` |
-| データ | 多倍長 `int`、`float`、`bool`、`None`、`str`、`list`、`tuple`、`dict`、`set`、スライス、list/dict 内包表記 |
-| オブジェクト | クラス、単一継承、インスタンス属性・クラス属性、メソッド、主要 dunder、`super().__init__()` |
+| データ | 多倍長 `int`、`float`、`bool`、`None`、`str`、`list`、`tuple`、`dict`、`set`、スライス、list/dict/set 内包表記 |
+| オブジェクト | クラス、単一継承、インスタンス属性・クラス属性、メソッド、主要 dunder、現在のメソッドに対する `super()` |
 | デコレータ | `@staticmethod`、`@classmethod`、`@property` |
 | コンテキストマネージャ | `with`、`__enter__`、`__exit__`、例外の抑制 |
 | 例外 | `try`/`except`/`else`/`finally`、`raise`、組み込み例外階層 |
+| パターンマッチ | `match`/`case` のリテラル、シングルトン、キャプチャ、シーケンス／マッピング、キーワードクラスパターン、`|`、ガード |
+| ジェネレータ | `yield`/`yield from` を使うジェネレータ関数。ジェネレータ式は先行評価のイテレータ |
 | 反復 | シーケンスの `for`、`range`、`enumerate`、`zip`、`map`、`filter`、`reversed` |
 | モジュール | プロジェクト内 import は未対応。`math` と `sys`（`argv`、`exit`）は利用可能 |
 | 組み込み関数 | [docs/semantics.md](docs/semantics.md) に列挙するサブセット |
 
-未対応: ジェネレータ（`yield`）、`match`、`**kwargs`・キーワード専用引数、
-多重継承と C3 MRO、set 内包表記、プロジェクト内モジュール import、
-`bytes`/`bytearray`、async、スレッド、標準ライブラリの大部分。
+未対応: ジェネレータの `send`/`throw`/`close`、`**kwargs`・キーワード専用引数、
+match の残余・位置クラスパターン、多重継承と C3 MRO、プロジェクト内
+モジュール import、`bytes`/`bytearray`、async、スレッド、標準ライブラリの
+大部分。
 
 既知の差異: CPython の 17 桁の最短浮動小数点表記（VM の短い表記を使う）、
-`reversed()` がイテレータではなくリストを返す、トレースバック形式が異なる。
+`reversed()` がイテレータではなくリストを返す、ジェネレータ式が先行評価、
+トレースバック形式が異なる。
 
 ## 例
 

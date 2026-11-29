@@ -208,9 +208,9 @@ Rules:
 
 ## Execution corpus
 
-`testdata/programs/core` contains eight programs covering control flow,
-functions, data structures, classes, exceptions, `with`, and decorators. Build
-`pylib.mrb`, then run:
+`testdata/programs/core` contains ten programs covering control flow,
+functions, data structures, classes, exceptions, `with`, decorators,
+generators, and pattern matching. Build `pylib.mrb`, then run:
 
 ```sh
 GOMRBC=/path/to/gomrbc make pylib

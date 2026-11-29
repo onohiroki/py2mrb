@@ -40,6 +40,7 @@ module Py
 
   class Tuple
     include Enumerable
+    include Comparable
 
     def initialize(items)
       @items = items
@@ -59,6 +60,22 @@ module Py
 
     def to_a
       @items
+    end
+
+    def ==(other)
+      other.is_a?(Py::Tuple) && @items == other.to_a
+    end
+
+    def eql?(other)
+      self == other
+    end
+
+    def hash
+      @items.hash
+    end
+
+    def <=>(other)
+      @items <=> other.to_a
     end
 
     def to_s
@@ -202,6 +219,16 @@ module Py
       @values.length
     end
 
+    def ==(other)
+      return false unless other.is_a?(Py::Dict)
+      return false unless length == other.length
+      @keys.each do |key|
+        return false unless other.key?(key)
+        return false unless Py.eq(@values[normalize(key)], other[key])
+      end
+      true
+    end
+
     def to_s
       parts = []
       @keys.each do |key|
@@ -266,7 +293,37 @@ module Py
       @items
     end
 
+    def ==(other)
+      return false unless other.is_a?(Py::Set)
+      return false unless length == other.length
+      @items.each { |item| return false unless other.include?(item) }
+      true
+    end
+
+    def union(other)
+      result = copy
+      other.each { |item| result.add(item) }
+      result
+    end
+
+    def intersection(other)
+      result = Py::Set.new([])
+      @items.each { |item| result.add(item) if other.include?(item) }
+      result
+    end
+
+    def difference(other)
+      result = Py::Set.new([])
+      @items.each { |item| result.add(item) unless other.include?(item) }
+      result
+    end
+
+    def symmetric_difference(other)
+      union(other).difference(intersection(other))
+    end
+
     def to_s
+      return "set()" if @items.empty?
       "{" + @items.map { |item| Py.repr(item) }.join(", ") + "}"
     end
 
@@ -451,6 +508,7 @@ module Py
   end
 
   def self.sub(a, b)
+    return a.difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) - num(b)
   end
 
@@ -476,17 +534,38 @@ module Py
     y = num(b)
     raise Py::ZeroDivisionError, "integer division or modulo by zero" if y == 0
     if x.is_a?(Integer) && y.is_a?(Integer)
-      x.div(y)
+      x / y
     else
-      (x / y).floor
+      (x / y).floor.to_f
     end
   end
 
   def self.mod(a, b)
+    if a.is_a?(String)
+      return format_percent(a, b)
+    end
     x = num(a)
     y = num(b)
     raise Py::ZeroDivisionError, "integer division or modulo by zero" if y == 0
     x % y
+  end
+
+  def self.format_percent(format, values)
+    if values.is_a?(Array) || values.is_a?(Py::Tuple)
+      args = values.to_a
+    else
+      args = [values]
+    end
+    begin
+      pipe = format
+      pipe % args
+    rescue
+      out = format
+      args.each do |value|
+        out = out.sub("%s", str(value))
+      end
+      out
+    end
   end
 
   def self.pow(a, b)
@@ -518,14 +597,17 @@ module Py
   end
 
   def self.bitor(a, b)
+    return a.union(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) | num(b)
   end
 
   def self.bitxor(a, b)
+    return a.symmetric_difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) ^ num(b)
   end
 
   def self.bitand(a, b)
+    return a.intersection(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     num(a) & num(b)
   end
 
@@ -567,6 +649,14 @@ module Py
 
   def self.is_not(a, b)
     !a.equal?(b)
+  end
+
+  def self.is_sequence(value)
+    value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) || value.is_a?(Py::Range)
+  end
+
+  def self.is_mapping(value)
+    value.is_a?(Py::Dict) || value.is_a?(Hash)
   end
 
   def self.contains(item, container)
@@ -611,8 +701,47 @@ module Py
       value.to_a
     elsif value.is_a?(Hash)
       value.keys
+    elsif value.is_a?(Enumerator)
+      to_array(value)
+    elsif value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) || value.is_a?(Py::Range)
+      value
+    elsif value.respond_to?(:each)
+      to_array(value)
     else
       value
+    end
+  end
+
+  def self.to_array(value)
+    if value.is_a?(Array)
+      value
+    elsif value.is_a?(String)
+      result = []
+      value.each_char { |ch| result << ch }
+      result
+    elsif value.is_a?(Py::Dict)
+      value.key_list.dup
+    elsif value.is_a?(Py::View)
+      value.to_a
+    elsif value.is_a?(Py::Set)
+      value.to_a.dup
+    elsif value.is_a?(Py::Tuple)
+      value.to_a.dup
+    elsif value.is_a?(Hash)
+      value.keys
+    elsif value.is_a?(Enumerator)
+      result = []
+      begin
+        loop do
+          result << value.next
+        end
+      rescue ::StopIteration
+      end
+      result
+    else
+      result = []
+      value.each { |item| result << item }
+      result
     end
   end
 
@@ -733,7 +862,7 @@ module Py
     raise Py::TypeError, "object does not support item deletion"
   end
 
-  def self.dict(hash)
+  def self.dict(hash = nil)
     out = Py::Dict.new
     if hash.is_a?(Py::Dict)
       hash.each { |key| out[key] = hash[key] }
@@ -743,12 +872,12 @@ module Py
     out
   end
 
-  def self.tuple(items)
+  def self.tuple(items = [])
     return items if items.is_a?(Py::Tuple)
     Py::Tuple.new(items)
   end
 
-  def self.set(items)
+  def self.set(items = [])
     return items if items.is_a?(Py::Set)
     Py::Set.new(items)
   end
@@ -763,7 +892,7 @@ module Py
     end
   end
 
-  def self.int(value)
+  def self.int(value = 0)
     if value.nil?
       0
     elsif value == true
@@ -779,19 +908,27 @@ module Py
     text.to_i
   end
 
-  def self.float(value)
-    value.to_f
+  def self.float(value = 0.0)
+    if value == "inf" || value == "+inf"
+      Float::INFINITY
+    elsif value == "-inf"
+      -Float::INFINITY
+    elsif value == "nan" || value == "+nan" || value == "-nan"
+      0.0 / 0.0
+    else
+      value.to_f
+    end
   end
 
-  def self.bool(value)
+  def self.bool(value = false)
     truthy(value)
   end
 
-  def self.list(value)
+  def self.list(value = [])
     if value.is_a?(Array)
       value.dup
     else
-      value.to_a
+      to_array(value).dup
     end
   end
 
@@ -827,7 +964,7 @@ module Py
     cls.to_s
   end
 
-  def self.str(value)
+  def self.str(value = "")
     if value.nil?
       "None"
     elsif value == true
@@ -1020,6 +1157,12 @@ module Py
     raise
   end
 
+  def self.constant_name?(name)
+    return false if name.length == 0
+    code = name[0].ord
+    code >= 65 && code <= 90
+  end
+
   def self.getattr(object, name)
     if object.respond_to?(name)
       object.send(name)
@@ -1027,7 +1170,7 @@ module Py
       variable = ("@" + name).to_sym
       if object.instance_variable_defined?(variable)
         object.instance_variable_get(variable)
-      elsif object.const_defined?(name)
+      elsif constant_name?(name) && object.const_defined?(name)
         object.const_get(name)
       else
         raise Py::AttributeError, "'" + class_name(object) + "' object has no attribute '" + name + "'"
@@ -1039,7 +1182,7 @@ module Py
         object.instance_variable_get(variable)
       elsif klass.instance_variable_defined?(variable)
         klass.instance_variable_get(variable)
-      elsif klass.const_defined?(name)
+      elsif constant_name?(name) && klass.const_defined?(name)
         klass.const_get(name)
       else
         raise Py::AttributeError, "'" + class_name(klass) + "' object has no attribute '" + name + "'"
@@ -1060,12 +1203,24 @@ module Py
   end
 
   def self.setattr(object, name, value)
-    object.send(name + "=", value)
+    setter = name + "="
+    if object.respond_to?(setter)
+      object.send(setter, value)
+    else
+      object.instance_variable_set(("@" + name).to_sym, value)
+    end
     value
   end
 
   def self.hasattr(object, name)
-    object.respond_to?(name)
+    return true if object.respond_to?(name)
+    variable = ("@" + name).to_sym
+    return true if object.instance_variable_defined?(variable)
+    if object.is_a?(Module)
+      return constant_name?(name) && object.const_defined?(name)
+    end
+    object.class.instance_variable_defined?(variable) ||
+      (constant_name?(name) && object.class.const_defined?(name))
   end
 
   def self.delattr(object, name)
@@ -1074,6 +1229,29 @@ module Py
 
   def self.getmethod(object, name)
     object.method(name)
+  end
+
+  def self.yield_value(yielder, value)
+    yielder.yield(value)
+  end
+
+  def self.yield_from(yielder, value)
+    value.each { |item| yielder.yield(item) }
+    nil
+  end
+
+  def self.next(value)
+    value.next
+  rescue => error
+    if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
+      raise Py::StopIteration, "StopIteration"
+    end
+    raise error
+  end
+
+  def self.iterator(value)
+    return value if value.is_a?(Enumerator)
+    to_array(value).each
   end
 
   def self.call(callable, args)
@@ -1160,9 +1338,30 @@ module Py
       value.capitalize
     when "zfill"
       value.rjust(args[0], "0")
+    when "format"
+      format_string(value, args)
     else
       value.send(name, *args)
     end
+  end
+
+  def self.format_string(format, args)
+    out = format
+    index = 0
+    while out.include?("{}")
+      break if index >= args.length
+      out = out.sub("{}", str(args[index]))
+      index += 1
+    end
+    index = 0
+    while index < args.length
+      token = "{" + index.to_s + "}"
+      while out.include?(token)
+        out = out.sub(token, str(args[index]))
+      end
+      index += 1
+    end
+    out
   end
 
   def self.all_chars(value, kind)
@@ -1290,13 +1489,7 @@ module Py
   end
 
   def self.reversed(value)
-    result = []
-    if value.is_a?(String)
-      value.each_char { |ch| result << ch }
-    else
-      value.each { |item| result << item }
-    end
-    result.reverse
+    to_array(value).reverse
   end
 
   def self.any(value)
@@ -1318,12 +1511,24 @@ module Py
   end
 
   def self.round(value, ndigits = 0)
-    if ndigits == 0
-      return (value + 0.5).floor if value >= 0
-      return (value - 0.5).ceil
+    if ndigits.nil? || ndigits == 0
+      return value.round if value.is_a?(Integer)
+      floor = value.floor
+      diff = value - floor
+      if diff < 0.5
+        return floor
+      elsif diff > 0.5
+        return floor + 1
+      else
+        return floor % 2 == 0 ? floor : floor + 1
+      end
+    end
+    if ndigits < 0
+      scale = 10 ** (-ndigits)
+      return round(value.to_f / scale, 0) * scale
     end
     scale = 10 ** ndigits
-    (value * scale + 0.5).floor / scale.to_f
+    round(value.to_f * scale, 0) / scale.to_f
   end
 
   def self.chr(value)

@@ -1,0 +1,7 @@
+none
+zero
+small
+7
+9
+neg
+other

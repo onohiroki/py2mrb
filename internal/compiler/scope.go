@@ -38,6 +38,10 @@ type scope struct {
 
 	// selfName is the Python parameter bound to R0 in an instance method.
 	selfName string
+	// methodName is the Python name of the current method.
+	methodName string
+	// yieldSlot is the yielder register in a generator block, or -1.
+	yieldSlot int
 	// globalNames are names declared global in this function.
 	globalNames map[string]bool
 	// nonlocalNames are names declared nonlocal in this function.
@@ -63,6 +67,7 @@ func (c *Compiler) newScope(parent *scope, kind scopeKind) *scope {
 		nlocals:       1,
 		sp:            1,
 		maxsp:         1,
+		yieldSlot:     -1,
 	}
 	return s
 }

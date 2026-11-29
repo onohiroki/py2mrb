@@ -94,7 +94,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 	case *ast.With:
 		c.compileWith(s, st, 0)
 	case *ast.Match:
-		c.failNode(st, "match is not implemented yet")
+		c.compileMatch(s, st)
 	case *ast.AsyncFunctionDef, *ast.AsyncFor, *ast.AsyncWith:
 		c.failNode(st, "async is not supported")
 	case *ast.TypeAlias:
@@ -407,6 +407,133 @@ func (c *Compiler) compileRaise(s *scope, e *ast.Raise) {
 	c.emitPyCall(s, "raise_", []int{exc}, dst)
 }
 
+func (c *Compiler) compileMatch(s *scope, e *ast.Match) {
+	subject := s.alloc(1)
+	c.compileExpr(s, e.Subject, subject)
+	end := s.asm.newLabel()
+	for _, clause := range e.Cases {
+		next := s.asm.newLabel()
+		c.compilePattern(s, clause.Pattern, subject, next)
+		if clause.Guard != nil {
+			guard := s.alloc(1)
+			c.compileExpr(s, clause.Guard, guard)
+			truth := s.alloc(1)
+			c.emitTruthy(s, guard, truth)
+			s.asm.jmpIf(bytecode.OpJMPNOT, truth, next)
+		}
+		for _, stmt := range clause.Body {
+			c.compileStmt(s, stmt)
+		}
+		s.asm.jmp(end)
+		s.asm.bind(next)
+	}
+	s.asm.bind(end)
+}
+
+func (c *Compiler) compilePattern(s *scope, pattern ast.Pattern, subject int, fail label) {
+	if c.err != nil || pattern == nil {
+		return
+	}
+	switch p := pattern.(type) {
+	case *ast.MatchAs:
+		if p.Pattern != nil {
+			c.compilePattern(s, p.Pattern, subject, fail)
+		}
+		if p.Name != "" && p.Name != "_" {
+			c.assignTarget(s, &ast.Name{Base: p.Base, Id: p.Name}, subject, false)
+		}
+	case *ast.MatchValue:
+		value := s.alloc(1)
+		c.compileExpr(s, p.Value, value)
+		ok := s.alloc(1)
+		c.emitPyCall(s, "eq", []int{subject, value}, ok)
+		s.asm.jmpIf(bytecode.OpJMPNOT, ok, fail)
+	case *ast.MatchSingleton:
+		value := s.alloc(1)
+		if p.Value == nil {
+			s.emit(bytecode.OpLOADNIL, uint32(value))
+		} else if b, ok := p.Value.(bool); ok && b {
+			s.emit(bytecode.OpLOADTRUE, uint32(value))
+		} else if b, ok := p.Value.(bool); ok && !b {
+			s.emit(bytecode.OpLOADFALSE, uint32(value))
+		} else {
+			c.failNode(p, "unsupported singleton pattern %T", p.Value)
+			return
+		}
+		ok := s.alloc(1)
+		c.emitPyCall(s, "is_", []int{subject, value}, ok)
+		s.asm.jmpIf(bytecode.OpJMPNOT, ok, fail)
+	case *ast.MatchSequence:
+		for _, item := range p.Patterns {
+			if _, ok := item.(*ast.MatchStar); ok {
+				c.failNode(item, "sequence rest patterns are not implemented yet")
+				return
+			}
+		}
+		seq := s.alloc(1)
+		c.emitPyCall(s, "is_sequence", []int{subject}, seq)
+		s.asm.jmpIf(bytecode.OpJMPNOT, seq, fail)
+		length := s.alloc(1)
+		c.emitPyCall(s, "len", []int{subject}, length)
+		want := c.intReg(s, int64(len(p.Patterns)))
+		ok := s.alloc(1)
+		c.emitPyCall(s, "eq", []int{length, want}, ok)
+		s.asm.jmpIf(bytecode.OpJMPNOT, ok, fail)
+		for i, item := range p.Patterns {
+			value := s.alloc(1)
+			c.emitPyCall(s, "getitem", []int{subject, c.intReg(s, int64(i))}, value)
+			c.compilePattern(s, item, value, fail)
+		}
+	case *ast.MatchMapping:
+		mapping := s.alloc(1)
+		c.emitPyCall(s, "is_mapping", []int{subject}, mapping)
+		s.asm.jmpIf(bytecode.OpJMPNOT, mapping, fail)
+		for i, keyExpr := range p.Keys {
+			key := s.alloc(1)
+			c.compileExpr(s, keyExpr, key)
+			has := s.alloc(1)
+			c.emitPyCall(s, "contains", []int{key, subject}, has)
+			s.asm.jmpIf(bytecode.OpJMPNOT, has, fail)
+			value := s.alloc(1)
+			c.emitPyCall(s, "getitem", []int{subject, key}, value)
+			c.compilePattern(s, p.Patterns[i], value, fail)
+		}
+		if p.Rest != "" {
+			c.failNode(p, "mapping rest patterns are not implemented yet")
+		}
+	case *ast.MatchClass:
+		if len(p.Patterns) > 0 {
+			c.failNode(p, "positional class patterns are not implemented yet")
+			return
+		}
+		klass := s.alloc(1)
+		c.compileExpr(s, p.Cls, klass)
+		ok := s.alloc(1)
+		c.emitPyCall(s, "isinstance", []int{subject, klass}, ok)
+		s.asm.jmpIf(bytecode.OpJMPNOT, ok, fail)
+		for i, attr := range p.KwdAttrs {
+			name := s.alloc(1)
+			c.compileStringLiteral(s, name, rubyName(attr))
+			value := s.alloc(1)
+			c.emitPyCall(s, "getattr", []int{subject, name}, value)
+			c.compilePattern(s, p.KwdPatterns[i], value, fail)
+		}
+	case *ast.MatchOr:
+		success := s.asm.newLabel()
+		for _, item := range p.Patterns {
+			tryFail := s.asm.newLabel()
+			c.compilePattern(s, item, subject, tryFail)
+			s.asm.jmp(success)
+			s.asm.bind(tryFail)
+		}
+		s.asm.jmp(fail)
+		s.asm.bind(success)
+	case *ast.MatchStar:
+		c.failNode(p, "star patterns are not supported here")
+	default:
+		c.failNode(p, "unsupported pattern %T", pattern)
+	}
+}
 func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	hasHandlers := len(e.Handlers) > 0
 	hasFinally := len(e.FinalBody) > 0

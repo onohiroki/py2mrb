@@ -22,10 +22,10 @@ Status notation: **M1**–**M5** are milestones from [roadmap.md](roadmap.md).
 Items marked *deferred* are rejected at compile time in v0.1.
 
 Implementation status: the core semantics below for expressions, control flow,
-functions, closures, classes, exceptions, `with`, list/dict comprehensions, and
-the builtin subset are implemented and run on both VMs. Generators, `match`,
-`**kwargs`, keyword-only parameters, multiple inheritance, project imports, and
-set comprehensions are deferred.
+functions, closures, classes, exceptions, `with`, comprehensions, generators,
+basic `match`, and the builtin subset are implemented and run on both VMs.
+Generator `send`/`throw`/`close`, advanced `match` patterns, `**kwargs`,
+keyword-only parameters, multiple inheritance, and project imports are deferred.
 
 ## 1. Compilation model
 
@@ -424,11 +424,14 @@ differ from CPython. `frozenset` is deferred.
 `__enter__` and `__exit__` follow the dunder mapping in §1.4. `contextlib` is
 not part of the v0.1 standard library.
 
-### 10.5 `match`
+### 10.5 `match` (M4)
 
-Pattern matching (`match`/`case`) is **deferred beyond v0.1**. The parser
-accepts the full pattern grammar, but the compiler rejects the statement with
-a located error until the lowering and pattern helpers land.
+`match` supports literals, `None`/`True`/`False` singletons, captures,
+wildcards, sequence patterns without a rest element, mapping patterns without
+`**rest`, keyword class patterns, or-patterns, and guards. Sequence rest
+patterns, mapping rest patterns, and positional class patterns are deferred.
+Bindings from a failed pattern may remain visible; the case body is not
+executed.
 
 ## 11. Comprehensions and generators (M4)
 
@@ -437,7 +440,9 @@ a located error until the lowering and pattern helpers land.
 - `for` clauses are nested in source order; `if` filters run after each
   binding.
 - The outermost iterable is evaluated in the enclosing scope, as in Python.
-- List/set/dict comprehensions are eager; generator expressions are lazy.
+- List/set/dict comprehensions are eager. Generator expressions are currently
+  materialized into a list and wrapped in an `Enumerator`; they support
+  `next()` and iteration but are not lazy.
 - Assignment expressions inside a comprehension bind in the containing
   function scope, following Python 3.8 rules.
 - A generator function returns an `Enumerator`. `yield value` suspends and
@@ -580,7 +585,8 @@ The compiler rejects these with a located "unsupported" error in v0.1:
   custom behavior, `__slots__`
 - multiple inheritance and C3 MRO
 - decorators other than `staticmethod`, `classmethod`, and `property`
-- `match`, `except*`, exception groups
+- `except*` and exception groups
+- match rest patterns, mapping rest patterns, and positional class patterns
 - `bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`
 - generator `send`/`throw`/`close`
 - `pickle`, `gc`, `weakref`, `ctypes`

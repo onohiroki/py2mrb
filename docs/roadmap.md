@@ -17,7 +17,7 @@ packages, or concurrency.
 | **M1** | Frontend and first bytecode | `print`, literals, arithmetic, names, `if`, `while` run on go-mrbvm | Core done |
 | **M2** | Functions and data | `def`, calls, list/tuple/dict, `for`, strings, slicing, builtins | Mostly done (`**kwargs` deferred) |
 | **M3** | Objects and errors | Classes, inheritance, exceptions, `with`, project imports | Core done; project imports deferred |
-| **M4** | Pythonic features | Comprehensions, generators, decorators, `:=` | List/dict comprehensions and decorators done; generators deferred |
+| **M4** | Pythonic features | Comprehensions, generators, decorators, `:=` | Comprehensions, generators, decorators, and basic `match` done |
 | **M5** | v0.1 | Stdlib subset, differential harness, CLI, docs, release | In progress |
 
 The compiler currently produces bytecode for the core corpus and runs it on

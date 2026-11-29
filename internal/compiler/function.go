@@ -83,6 +83,7 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	}
 
 	s := c.newScope(parent, scopeMethod)
+	s.methodName = def.Name
 	selfName := ""
 	if inClass && len(params) > 0 {
 		selfName = params[0].Arg
@@ -189,6 +190,24 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		s.emitMove(restSlot, reg)
 	}
 
+	if containsYield(def.Body) {
+		blockIrep := c.compileGeneratorBlock(s, def, params, restParam)
+		if blockIrep == nil {
+			return nil
+		}
+		index := s.irep.AddChild(blockIrep)
+		base := s.alloc(2)
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("Enumerator"))
+		s.emit(bytecode.OpBLOCK, uint32(base+1), uint32(index))
+		s.emit(bytecode.OpSENDB, uint32(base), s.sym("new"), 0)
+		s.emit(bytecode.OpRETURN, uint32(base))
+		if err := s.finish(); err != nil {
+			c.failNode(def, "%v", err)
+			return nil
+		}
+		return s.irep
+	}
+
 	for _, stmt := range def.Body {
 		c.compileStmt(s, stmt)
 	}
@@ -202,6 +221,240 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	return s.irep
 }
 
+func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, params []*ast.Arg, restParam *ast.Arg) *bytecode.Irep {
+	b := c.newScope(parent, scopeMethod)
+	b.yieldSlot = 1
+	b.selfName = parent.selfName
+	for name, ok := range parent.globalNames {
+		b.globalNames[name] = ok
+	}
+	for name, ok := range parent.nonlocalNames {
+		b.nonlocalNames[name] = ok
+	}
+	b.emit(bytecode.OpENTER, uint32(1)<<18)
+	b.nlocals = 3
+	b.sp = 3
+	b.maxsp = 3
+	for len(b.localNames) < 3 {
+		b.localNames = append(b.localNames, "")
+	}
+	paramNames := make(map[string]bool, len(params)+2)
+	if parent.selfName != "" {
+		b.locals[parent.selfName] = 0
+		b.localNames[0] = parent.selfName
+		paramNames[parent.selfName] = true
+	}
+	next := 3
+	copyParam := func(param *ast.Arg) {
+		if param == nil || param.Arg == "" {
+			return
+		}
+		if err := b.defineLocal(param.Arg, next); err != nil {
+			c.failNode(def, "%v", err)
+			return
+		}
+		parentSlot, ok := parent.locals[param.Arg]
+		if !ok {
+			c.failNode(def, "cannot capture parameter %q", param.Arg)
+			return
+		}
+		tmp := b.alloc(1)
+		b.emit(bytecode.OpGETUPVAR, uint32(tmp), uint32(parentSlot), 0)
+		b.emitMove(next, tmp)
+		paramNames[param.Arg] = true
+		next++
+	}
+	for _, param := range params {
+		copyParam(param)
+	}
+	copyParam(restParam)
+	for _, name := range collectLocalNames(def.Body, paramNames, b.globalNames, b.nonlocalNames) {
+		if _, exists := b.locals[name]; exists {
+			continue
+		}
+		if err := b.defineLocal(name, next); err != nil {
+			c.failNode(def, "%v", err)
+			return nil
+		}
+		next++
+	}
+	for _, stmt := range def.Body {
+		c.compileStmt(b, stmt)
+	}
+	if c.err == nil {
+		b.emit(bytecode.OpRETNIL)
+	}
+	if err := b.finish(); err != nil {
+		c.failNode(def, "%v", err)
+		return nil
+	}
+	return b.irep
+}
+
+func containsYield(body []ast.Stmt) bool {
+	var exprHasYield func(ast.Expr) bool
+	exprHasYield = func(e ast.Expr) bool {
+		switch x := e.(type) {
+		case nil:
+			return false
+		case *ast.Yield, *ast.YieldFrom:
+			return true
+		case *ast.BinOp:
+			return exprHasYield(x.Left) || exprHasYield(x.Right)
+		case *ast.UnaryOp:
+			return exprHasYield(x.Operand)
+		case *ast.BoolOp:
+			for _, v := range x.Values {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.Compare:
+			if exprHasYield(x.Left) {
+				return true
+			}
+			for _, v := range x.Comparators {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.Call:
+			if exprHasYield(x.Func) {
+				return true
+			}
+			for _, v := range x.Args {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+			for _, kw := range x.Keywords {
+				if exprHasYield(kw.Value) {
+					return true
+				}
+			}
+		case *ast.Attribute:
+			return exprHasYield(x.Value)
+		case *ast.Subscript:
+			return exprHasYield(x.Value) || exprHasYield(x.Slice)
+		case *ast.List:
+			for _, v := range x.Elts {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.Tuple:
+			for _, v := range x.Elts {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.Set:
+			for _, v := range x.Elts {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.Dict:
+			for _, v := range x.Keys {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+			for _, v := range x.Values {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.IfExp:
+			return exprHasYield(x.Test) || exprHasYield(x.Body) || exprHasYield(x.OrElse)
+		case *ast.JoinedStr:
+			for _, v := range x.Values {
+				if exprHasYield(v) {
+					return true
+				}
+			}
+		case *ast.FormattedValue:
+			return exprHasYield(x.Value)
+		case *ast.NamedExpr:
+			return exprHasYield(x.Value)
+		}
+		return false
+	}
+	var stmtHasYield func(ast.Stmt) bool
+	var stmtsHaveYield func([]ast.Stmt) bool
+	stmtHasYield = func(stmt ast.Stmt) bool {
+		switch s := stmt.(type) {
+		case *ast.ExprStmt:
+			return exprHasYield(s.Value)
+		case *ast.Assign:
+			if exprHasYield(s.Value) {
+				return true
+			}
+			for _, t := range s.Targets {
+				if exprHasYield(t) {
+					return true
+				}
+			}
+		case *ast.AnnAssign:
+			return exprHasYield(s.Value) || exprHasYield(s.Annotation)
+		case *ast.AugAssign:
+			return exprHasYield(s.Target) || exprHasYield(s.Value)
+		case *ast.Return:
+			return exprHasYield(s.Value)
+		case *ast.If:
+			if exprHasYield(s.Test) {
+				return true
+			}
+			return stmtsHaveYield(s.Body) || stmtsHaveYield(s.OrElse)
+		case *ast.While:
+			return exprHasYield(s.Test) || stmtsHaveYield(s.Body)
+		case *ast.For:
+			if exprHasYield(s.Iter) {
+				return true
+			}
+			return stmtsHaveYield(s.Body)
+		case *ast.With:
+			for _, item := range s.Items {
+				if exprHasYield(item.ContextExpr) {
+					return true
+				}
+			}
+			return stmtsHaveYield(s.Body)
+		case *ast.Try:
+			if stmtsHaveYield(s.Body) || stmtsHaveYield(s.OrElse) || stmtsHaveYield(s.FinalBody) {
+				return true
+			}
+			for _, h := range s.Handlers {
+				if exprHasYield(h.Type) || stmtsHaveYield(h.Body) {
+					return true
+				}
+			}
+		case *ast.Match:
+			if exprHasYield(s.Subject) {
+				return true
+			}
+			for _, clause := range s.Cases {
+				if exprHasYield(clause.Guard) || stmtsHaveYield(clause.Body) {
+					return true
+				}
+			}
+		case *ast.Assert:
+			return exprHasYield(s.Test) || exprHasYield(s.Msg)
+		case *ast.Raise:
+			return exprHasYield(s.Exc) || exprHasYield(s.Cause)
+		}
+		return false
+	}
+	stmtsHaveYield = func(body []ast.Stmt) bool {
+		for _, stmt := range body {
+			if stmtHasYield(stmt) {
+				return true
+			}
+		}
+		return false
+	}
+	return stmtsHaveYield(body)
+}
 func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	if len(def.Keywords) > 0 {
 		c.failNode(def, "class keywords (metaclasses) are not implemented yet")
@@ -551,11 +804,51 @@ func collectLocalNames(body []ast.Stmt, params, globals, nonlocals map[string]bo
 				add(st.Name)
 			case *ast.ClassDef:
 				add(st.Name)
+			case *ast.Match:
+				for _, clause := range st.Cases {
+					addPatternNames(add, clause.Pattern)
+					stmts(clause.Body)
+				}
 			}
 		}
 	}
 	stmts(body)
 	return names
+}
+
+func addPatternNames(add func(string), pattern ast.Pattern) {
+	switch p := pattern.(type) {
+	case *ast.MatchAs:
+		if p.Pattern != nil {
+			addPatternNames(add, p.Pattern)
+		}
+		if p.Name != "" && p.Name != "_" {
+			add(p.Name)
+		}
+	case *ast.MatchSequence:
+		for _, item := range p.Patterns {
+			addPatternNames(add, item)
+		}
+	case *ast.MatchMapping:
+		for _, item := range p.Patterns {
+			addPatternNames(add, item)
+		}
+		if p.Rest != "" {
+			add(p.Rest)
+		}
+	case *ast.MatchClass:
+		for _, item := range p.KwdPatterns {
+			addPatternNames(add, item)
+		}
+	case *ast.MatchOr:
+		for _, item := range p.Patterns {
+			addPatternNames(add, item)
+		}
+	case *ast.MatchStar:
+		if p.Name != "" && p.Name != "_" {
+			add(p.Name)
+		}
+	}
 }
 
 func firstComponent(name string) string {

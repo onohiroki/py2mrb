@@ -82,10 +82,29 @@ func (c *Compiler) compileExpr(s *scope, expr ast.Expr, dst int) {
 		c.compileComprehension(s, e.Value, e.Key, e.Generators, "dict", dst)
 	case *ast.GeneratorExp:
 		c.compileComprehension(s, e.Elt, nil, e.Generators, "list", dst)
+		c.emitPyCall(s, "iterator", []int{dst}, dst)
 	case *ast.SetComp:
-		c.failNode(e, "set comprehensions are not implemented yet")
-	case *ast.Yield, *ast.YieldFrom:
-		c.failNode(e, "generators are not implemented yet")
+		c.compileComprehension(s, e.Elt, nil, e.Generators, "set", dst)
+	case *ast.Yield:
+		if s.yieldSlot < 0 {
+			c.failNode(e, "yield outside a generator")
+			return
+		}
+		value := s.alloc(1)
+		if e.Value != nil {
+			c.compileExpr(s, e.Value, value)
+		} else {
+			s.emit(bytecode.OpLOADNIL, uint32(value))
+		}
+		c.emitPyCall(s, "yield_value", []int{s.yieldSlot, value}, dst)
+	case *ast.YieldFrom:
+		if s.yieldSlot < 0 {
+			c.failNode(e, "yield from outside a generator")
+			return
+		}
+		value := s.alloc(1)
+		c.compileExpr(s, e.Value, value)
+		c.emitPyCall(s, "yield_from", []int{s.yieldSlot, value}, dst)
 	case *ast.Starred:
 		c.failNode(e, "starred expression is not supported here")
 	default:
@@ -335,8 +354,8 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 		c.compileNameCall(s, fn, e.Args, dst)
 	case *ast.Attribute:
 		if c.isSuperCall(fn.Value) {
-			if fn.Attr != "__init__" {
-				c.failNode(e, "super().%s is not implemented yet", fn.Attr)
+			if fn.Attr != s.methodName {
+				c.failNode(e, "super().%s is not implemented yet (only super().%s)", fn.Attr, s.methodName)
 				return
 			}
 			c.compileSuperInit(s, e.Args, dst)
@@ -821,6 +840,9 @@ func (c *Compiler) compileComprehension(s *scope, elt, key ast.Expr, gens []*ast
 	case "dict":
 		s.emit(bytecode.OpHASH, uint32(result), 0)
 		c.emitPyCall(s, "dict", []int{result}, result)
+	case "set":
+		s.emit(bytecode.OpARRAY, uint32(result), 0)
+		c.emitPyCall(s, "set", []int{result}, result)
 	default:
 		s.emit(bytecode.OpARRAY, uint32(result), 0)
 	}
@@ -920,7 +942,11 @@ func (c *Compiler) compileCompClause(s *scope, elt, key ast.Expr, gens []*ast.Co
 		value := s.alloc(1)
 		c.compileExpr(s, elt, value)
 		name := s.alloc(1)
-		c.compileStringLiteral(s, name, "append")
+		if kind == "set" {
+			c.compileStringLiteral(s, name, "add")
+		} else {
+			c.compileStringLiteral(s, name, "append")
+		}
 		out := s.alloc(1)
 		c.emitPyCall(s, "call_method", []int{result, name, value}, out)
 		return
