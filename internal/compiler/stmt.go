@@ -418,6 +418,13 @@ func (c *Compiler) compileRaise(s *scope, e *ast.Raise) {
 	}
 	exc := s.alloc(1)
 	c.compileExpr(s, e.Exc, exc)
+	if e.Cause != nil {
+		cause := s.alloc(1)
+		c.compileExpr(s, e.Cause, cause)
+		dst := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "raise_from", []int{exc, cause}, dst)
+		return
+	}
 	dst := s.alloc(1)
 	c.emitPyCall(s, "raise_", []int{exc}, dst)
 }
@@ -694,8 +701,43 @@ func (c *Compiler) compileImport(s *scope, e *ast.Import) {
 
 func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 	if e.Level != 0 {
-		c.failNode(e, "relative imports are not implemented yet")
-		return
+		base, err := relativeBase(s.info.Name, s.info.IsPackage, e.Level)
+		if err != nil {
+			c.failNode(e, "%v", err)
+			return
+		}
+		if e.Module == "" {
+			for _, alias := range e.Names {
+				local := alias.Name
+				if alias.AsName != "" {
+					local = alias.AsName
+				}
+				sub := base
+				if sub != "" {
+					sub += "."
+				}
+				sub += alias.Name
+				if _, ok := c.modules[sub]; ok {
+					s.aliases[local] = sub
+					continue
+				}
+				moduleReg := s.alloc(1)
+				c.compileStringLiteral(s, moduleReg, base)
+				nameReg := s.alloc(1)
+				c.compileStringLiteral(s, nameReg, alias.Name)
+				dst := s.alloc(1)
+				c.emitPyCall(s, "import_from", []int{moduleReg, nameReg}, dst)
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: local}, dst, false)
+			}
+			return
+		}
+		resolved := base
+		if resolved != "" {
+			resolved += "."
+		}
+		resolved += e.Module
+		e.Module = resolved
+		e.Level = 0
 	}
 	target := c.modules[e.Module]
 	if target == nil {

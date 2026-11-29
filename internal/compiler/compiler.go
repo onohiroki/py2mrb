@@ -43,12 +43,13 @@ type funcSig struct {
 }
 
 type programInfo struct {
-	Name    string
-	Prefix  string
-	globals map[string]bool
-	funcs   map[string]bool
-	classes map[string]bool
-	sigs    map[string]*funcSig
+	Name      string
+	Prefix    string
+	IsPackage bool
+	globals   map[string]bool
+	funcs     map[string]bool
+	classes   map[string]bool
+	sigs      map[string]*funcSig
 }
 
 type Compiler struct {
@@ -279,8 +280,8 @@ var builtins = map[string]bool{
 	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
 	"enumerate": true, "filter": true, "float": true, "format": true,
 	"bytes": true, "bytearray": true, "frozenset": true, "memoryview": true,
-	"Ellipsis": true,
-	"delattr":  true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
+	"Ellipsis": true, "property": true,
+	"delattr": true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
 	"input": true, "int": true, "isinstance": true, "issubclass": true,
 	"iter": true, "len": true, "list": true, "map": true, "max": true,
 	"min": true, "next": true, "object": true, "oct": true, "open": true,

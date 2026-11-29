@@ -38,6 +38,30 @@ module Py
     def py_args
       @py_args || []
     end
+
+    def py_cause
+      @py_cause
+    end
+
+    def py_cause=(value)
+      @py_cause = value
+    end
+
+    def py_context
+      @py_context
+    end
+
+    def py_context=(value)
+      @py_context = value
+    end
+
+    def py_suppress_context
+      @py_suppress_context || false
+    end
+
+    def py_suppress_context=(value)
+      @py_suppress_context = value
+    end
   end
   class Exception < BaseException; end
   class ArithmeticError < Exception; end
@@ -1719,7 +1743,10 @@ module Py
     end
 
     def self.namedtuple(name, fields)
-      raise Py::NotImplementedError, "collections.namedtuple is not implemented yet"
+      member_names = fields.is_a?(String) ? fields.split : fields.to_a.map { |field| field.to_s }
+      klass = Class.new(NamedTupleBase)
+      klass.setup_namedtuple(name, member_names)
+      klass
     end
   end
 
@@ -2324,6 +2351,9 @@ module Py
   end
 
   def self.import_module(name)
+    if PyHostBridge.registered?(name)
+      return PyHostBridge.module(name)
+    end
     case name
     when "math"
       Py::Math
@@ -2359,6 +2389,16 @@ module Py
       ::Bisect
     when "operator"
       ::Operator
+    when "json"
+      ::Json
+    when "functools"
+      ::Funtools
+    when "itertools"
+      ::Itertools
+    when "enum"
+      ::EnumShim
+    when "datetime"
+      ::DatetimeModule
     when "builtins"
       Py::Builtins
     when "unittest"
@@ -2374,6 +2414,13 @@ module Py
   end
 
   def self.import_from(module_name, attr)
+    if module_name == "datetime"
+      case attr
+      when "date" then return PyDate
+      when "datetime" then return PyDatetime
+      when "timedelta" then return PyTimedelta
+      end
+    end
     if module_name == "test" && attr == "support"
       return Py::TestSupport
     end
@@ -2403,6 +2450,10 @@ module Py
     end
     if mod.respond_to?(attr)
       return getmethod(mod, attr)
+    end
+    begin
+      return getattr(mod, attr)
+    rescue Py::AttributeError
     end
     raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
   end
@@ -3208,7 +3259,9 @@ module Py
   end
 
   def self.len(value)
-    if value.is_a?(Py::MemoryView)
+    if value.is_a?(NamedTupleBase)
+      value.length
+    elsif value.is_a?(Py::MemoryView)
       value.length
     elsif value.is_a?(Py::Bytes)
       value.bytesize
@@ -3536,6 +3589,9 @@ module Py
     end
     if index.is_a?(Py::Slice)
       return getslice(value, index)
+    end
+    if value.is_a?(NamedTupleBase)
+      return value[index]
     end
     if value.is_a?(Py::MemoryView)
       return value[index]
@@ -3963,6 +4019,13 @@ module Py
   end
 
   def self.class_name(cls)
+    if cls.is_a?(Class) && cls.instance_variable_defined?(:@__name__)
+      return cls.instance_variable_get(:@__name__).to_s
+    end
+    return "date" if cls == PyDate
+    return "datetime" if cls == PyDatetime
+    return "timedelta" if cls == PyTimedelta
+    return "property" if cls == PropertyObject
     return "type" if cls == Py::TypeMeta
     return "ellipsis" if cls == Py::EllipsisObject
     return "bool" if cls == Py::Bool || cls == TrueClass || cls == FalseClass
@@ -4288,8 +4351,12 @@ module Py
     if value.is_a?(Py::BaseException)
       return "" if value.py_args.empty?
       return value.py_args.map { |part| str(part) }.join(", ")
+    elsif value.is_a?(PyDate) || value.is_a?(PyDatetime) || value.is_a?(PyTimedelta)
+      value.inspect
     elsif value.is_a?(Py::EllipsisObject)
       "Ellipsis"
+    elsif value.is_a?(PyDate) || value.is_a?(PyDatetime) || value.is_a?(PyTimedelta)
+      return value.to_s
     elsif value.is_a?(Py::Bytes)
       raise Py::TypeError, "str() takes at most 3 arguments" if rest.length > 2
       return String.new(value) unless rest.empty?
@@ -4915,8 +4982,24 @@ module Py
   end
 
   def self.getattr_required(object, name)
-    if object.is_a?(Py::BaseException) && name == "args"
-      return Py.tuple(object.py_args)
+    if object.is_a?(Py::BaseException)
+      if name == "args"
+        return Py.tuple(object.py_args)
+      elsif name == "__cause__"
+        return object.py_cause
+      elsif name == "__context__"
+        return object.py_context
+      elsif name == "__suppress_context__"
+        return object.py_suppress_context
+      end
+    end
+    if object.is_a?(NamedTupleBase)
+      fields = object.class.namedtuple_fields
+      index = fields.index(name)
+      return object._values[index] unless index.nil?
+      if name == "_fields"
+        return Py.tuple(fields)
+      end
     end
     if !object.is_a?(Module)
       deleted = ("@__py_deleted_" + name).to_sym
@@ -4927,6 +5010,19 @@ module Py
     variable = ("@" + name).to_sym
     if !object.is_a?(Module) && object.instance_variable_defined?(variable)
       return object.instance_variable_get(variable)
+    end
+    if object.is_a?(Module)
+      if object.instance_variable_defined?(variable)
+        stored = object.instance_variable_get(variable)
+        return stored
+      end
+    else
+      klass = object.class
+      if klass.instance_variable_defined?(variable)
+        stored = klass.instance_variable_get(variable)
+        return stored.get(object) if stored.is_a?(PropertyObject)
+        return stored
+      end
     end
     if object.is_a?(Py::Bytes)
       return Proc.new { |*parts| bytes_method(object, name, parts) }
@@ -4979,7 +5075,9 @@ module Py
       if object.instance_variable_defined?(variable)
         object.instance_variable_get(variable)
       elsif klass.instance_variable_defined?(variable)
-        klass.instance_variable_get(variable)
+        stored = klass.instance_variable_get(variable)
+        return stored.get(object) if stored.is_a?(PropertyObject)
+        stored
       elsif constant_name?(name) && klass.const_defined?(name)
         klass.const_get(name)
       else
@@ -5004,6 +5102,9 @@ module Py
     unless name.is_a?(String) && !name.is_a?(Py::Bytes)
       raise Py::TypeError, "attribute name must be a string"
     end
+    if object.is_a?(NamedTupleBase)
+      raise Py::AttributeError, "can't set attribute"
+    end
     if object.is_a?(Class) &&
        (object == Integer || object == Float || object == String ||
         object == Array || object == Py::Dict || object == Py::Tuple ||
@@ -5021,6 +5122,23 @@ module Py
     deleted = ("@__py_deleted_" + name).to_sym
     if object.instance_variable_defined?(deleted)
       object.remove_instance_variable(deleted)
+    end
+    klass = object.class
+    variable = ("@" + name).to_sym
+    if !object.is_a?(Module) && klass.instance_variable_defined?(variable)
+      stored = klass.instance_variable_get(variable)
+      if stored.is_a?(PropertyObject)
+        stored.set(object, value)
+        return value
+      end
+    end
+    if !object.is_a?(Module) && object.respond_to?("__py_property_" + name)
+      setter_method = "__py_property_set_" + name
+      if object.respond_to?(setter_method)
+        object.send(setter_method, value)
+        return value
+      end
+      raise Py::AttributeError, "can't set attribute"
     end
     setter = name + "="
     if object.respond_to?(setter)
@@ -5050,6 +5168,23 @@ module Py
       object.instance_variable_set(deleted, true)
       return nil
     end
+    klass = object.class
+    variable = ("@" + name).to_sym
+    if !object.is_a?(Module) && klass.instance_variable_defined?(variable)
+      stored = klass.instance_variable_get(variable)
+      if stored.is_a?(PropertyObject)
+        stored.delete(object)
+        return nil
+      end
+    end
+    if !object.is_a?(Module) && object.respond_to?("__py_property_" + name)
+      deleter_method = "__py_property_del_" + name
+      if object.respond_to?(deleter_method)
+        object.send(deleter_method)
+        return nil
+      end
+      raise Py::AttributeError, "can't delete attribute"
+    end
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       object.send(:remove_const, name)
       return nil
@@ -5072,7 +5207,11 @@ module Py
 
   def self.next(value, *default)
     begin
-      value.next
+      if value.is_a?(Enumerator)
+        value.py_send(nil)
+      else
+        value.next
+      end
     rescue => error
       if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
         return default[0] unless default.empty?
@@ -5183,6 +5322,16 @@ module Py
       return kwargs["default"] if kwargs.key?("default")
       raise Py::KeyError.new(key)
     end
+    if object.is_a?(Enumerator)
+      case name
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
+    end
     if object == Integer && name == "from_bytes"
       data = args[0]
       order = args.length > 1 ? args[1] : "big"
@@ -5194,6 +5343,16 @@ module Py
       order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
       signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
       return call_method(object, name, length, order, signed)
+    end
+    if object.is_a?(Enumerator)
+      case name
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
     end
     if object == Integer && name == "from_bytes"
       data = args[0]
@@ -5224,6 +5383,16 @@ module Py
     name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
+    end
+    if object.is_a?(Enumerator)
+      case name
+      when "send"
+        return object.py_send(args.empty? ? nil : args[0])
+      when "close"
+        return object.py_close
+      when "throw"
+        return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
+      end
     end
     if object == Integer && name == "from_bytes"
       data = args[0]
@@ -6804,6 +6973,956 @@ module Py
   end
 end
 
+class PropertyObject
+  def initialize(getter = nil, setter = nil, deleter = nil, doc = nil)
+    @getter = getter
+    @setter = setter
+    @deleter = deleter
+    @doc = doc
+  end
+
+  def getter(value)
+    PropertyObject.new(value, @setter, @deleter, @doc)
+  end
+
+  def setter(value)
+    PropertyObject.new(@getter, value, @deleter, @doc)
+  end
+
+  def deleter(value)
+    PropertyObject.new(@getter, @setter, value, @doc)
+  end
+
+  def get(object)
+    raise Py::AttributeError, "unreadable attribute" if @getter.nil?
+    PyCall.call(@getter, [object], Py::Dict.new)
+  end
+
+  def set(object, value)
+    raise Py::AttributeError, "can't set attribute" if @setter.nil?
+    PyCall.call(@setter, [object, value], Py::Dict.new)
+  end
+
+  def delete(object)
+    raise Py::AttributeError, "can't delete attribute" if @deleter.nil?
+    PyCall.call(@deleter, [object], Py::Dict.new)
+  end
+
+  def to_s
+    "<property object>"
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+class NamedTupleBase < Py::Tuple
+  def self.setup_namedtuple(name, fields)
+    @__name__ = name
+    @__fields__ = fields
+    self
+  end
+
+  def self.namedtuple_name
+    @__name__
+  end
+
+  def self.namedtuple_fields
+    @__fields__ || []
+  end
+
+  def self._make(values)
+    new(*values.to_a)
+  end
+
+  def initialize(*values)
+    pairs = nil
+    if !values.empty? && values[values.length - 1].is_a?(PyCall::Kwargs)
+      pairs = values.pop.pairs
+    end
+    fields = self.class.namedtuple_fields
+    @values = values.dup
+    if pairs
+      pairs.keys.each do |key|
+        index = fields.index(key)
+        if index.nil?
+          raise Py::TypeError, "got an unexpected keyword argument '" + key.to_s + "'"
+        end
+        @values[index] = pairs[key]
+      end
+    end
+    if @values.length != fields.length
+      raise Py::TypeError, self.class.namedtuple_name + "() takes " + fields.length.to_s + " arguments"
+    end
+  end
+
+  def _values
+    @values
+  end
+
+  def _fields
+    Py.tuple(self.class.namedtuple_fields)
+  end
+
+  def _asdict
+    out = Py::Dict.new
+    self.class.namedtuple_fields.each_with_index do |field, index|
+      out[field] = @values[index]
+    end
+    out
+  end
+
+  def _replace(*args)
+    pairs = nil
+    if !args.empty? && args[args.length - 1].is_a?(PyCall::Kwargs)
+      pairs = args.pop.pairs
+    end
+    values = @values.dup
+    if pairs
+      pairs.keys.each do |key|
+        index = self.class.namedtuple_fields.index(key)
+        raise Py::TypeError, "unexpected field '" + key.to_s + "'" if index.nil?
+        values[index] = pairs[key]
+      end
+    end
+    self.class.new(*values)
+  end
+
+  def [](index)
+    return Py.getslice(Py.tuple(@values), index) if index.is_a?(Py::Slice)
+    @values[index]
+  end
+
+  def +(other)
+    Py.tuple(@values + other.to_a)
+  end
+
+  def *(count)
+    Py.tuple(@values * count)
+  end
+
+  def each
+    @values.each { |value| yield value }
+    self
+  end
+
+  def length
+    @values.length
+  end
+
+  def to_a
+    @values.dup
+  end
+
+  def ==(other)
+    if other.is_a?(NamedTupleBase)
+      return other._values == @values
+    end
+    if other.is_a?(Py::Tuple) || other.is_a?(Array)
+      return other.to_a == @values
+    end
+    false
+  end
+
+  def eql?(other)
+    self == other
+  end
+
+  def hash
+    @values.hash
+  end
+
+  def to_s
+    parts = self.class.namedtuple_fields.each_with_index.map do |field, index|
+      field + "=" + Py.repr(@values[index])
+    end
+    self.class.namedtuple_name + "(" + parts.join(", ") + ")"
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+
+module Json
+  def self.loads(text)
+    source = Py.str(text)
+    state = [0]
+    skip_space(source, state)
+    value = parse_value(source, state)
+    skip_space(source, state)
+    raise Py::ValueError, "Extra data" if state[0] < source.length
+    value
+  end
+
+  def self.skip_space(source, state)
+    while state[0] < source.length
+      ch = source[state[0], 1]
+      break unless ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
+      state[0] += 1
+    end
+  end
+
+  def self.parse_value(source, state)
+    skip_space(source, state)
+    raise Py::ValueError, "Expecting value" if state[0] >= source.length
+    ch = source[state[0], 1]
+    case ch
+    when "{"
+      state[0] += 1
+      out = Py::Dict.new
+      skip_space(source, state)
+      if source[state[0], 1] == "}"
+        state[0] += 1
+        return out
+      end
+      loop do
+        skip_space(source, state)
+        key = parse_string(source, state)
+        skip_space(source, state)
+        raise Py::ValueError, "Expecting ':'" unless source[state[0], 1] == ":"
+        state[0] += 1
+        out[key] = parse_value(source, state)
+        skip_space(source, state)
+        ch = source[state[0], 1]
+        state[0] += 1
+        break if ch == "}"
+        raise Py::ValueError, "Expecting ','" unless ch == ","
+      end
+      out
+    when "["
+      state[0] += 1
+      out = []
+      skip_space(source, state)
+      if source[state[0], 1] == "]"
+        state[0] += 1
+        return out
+      end
+      loop do
+        out << parse_value(source, state)
+        skip_space(source, state)
+        ch = source[state[0], 1]
+        state[0] += 1
+        break if ch == "]"
+        raise Py::ValueError, "Expecting ','" unless ch == ","
+      end
+      out
+    when "\""
+      parse_string(source, state)
+    when "t"
+      expect_word(source, state, "true")
+      true
+    when "f"
+      expect_word(source, state, "false")
+      false
+    when "n"
+      expect_word(source, state, "null")
+      nil
+    else
+      parse_number(source, state)
+    end
+  end
+
+  def self.expect_word(source, state, word)
+    unless source[state[0], word.length] == word
+      raise Py::ValueError, "Expecting value"
+    end
+    state[0] += word.length
+  end
+
+  def self.parse_number(source, state)
+    start = state[0]
+    while state[0] < source.length
+      ch = source[state[0], 1]
+      break unless (ch.ord >= 48 && ch.ord <= 57) || ch == "-" || ch == "+" || ch == "." || ch == "e" || ch == "E"
+      state[0] += 1
+    end
+    text = source[start, state[0] - start]
+    raise Py::ValueError, "Expecting value" if text == ""
+    if text.include?(".") || text.include?("e") || text.include?("E")
+      Py.parse_float_string(text)
+    else
+      Py.int(text)
+    end
+  end
+
+  def self.parse_string(source, state)
+    raise Py::ValueError, "Expecting string" unless source[state[0], 1] == "\""
+    state[0] += 1
+    out = ""
+    while state[0] < source.length
+      ch = source[state[0], 1]
+      state[0] += 1
+      if ch == "\""
+        return out
+      elsif ch == "\\"
+        esc = source[state[0], 1]
+        state[0] += 1
+        case esc
+        when "\"" then out += "\""
+        when "\\" then out += "\\"
+        when "/" then out += "/"
+        when "b" then out += "\b"
+        when "f" then out += "\f"
+        when "n" then out += "\n"
+        when "r" then out += "\r"
+        when "t" then out += "\t"
+        when "u"
+          code = source[state[0], 4].to_i(16)
+          state[0] += 4
+          if code < 0x80
+            out += code.chr
+          elsif code < 0x800
+            out += (0xc0 | (code >> 6)).chr + (0x80 | (code & 0x3f)).chr
+          else
+            out += (0xe0 | (code >> 12)).chr + (0x80 | ((code >> 6) & 0x3f)).chr + (0x80 | (code & 0x3f)).chr
+          end
+        else
+          raise Py::ValueError, "Invalid escape"
+        end
+      else
+        out += ch
+      end
+    end
+    raise Py::ValueError, "Unterminated string"
+  end
+
+  def self.dumps(value, indent = nil, sort_keys = false)
+    dump_value(value, sort_keys)
+  end
+
+  def self.dump_value(value, sort_keys)
+    if value.nil?
+      "null"
+    elsif value == true
+      "true"
+    elsif value == false
+      "false"
+    elsif value.is_a?(String)
+      quote_json(value)
+    elsif value.is_a?(Integer)
+      value.to_s
+    elsif value.is_a?(Float)
+      return "NaN" if value.nan?
+      return "Infinity" if value == Float::INFINITY
+      return "-Infinity" if value == -Float::INFINITY
+      Py.float_str(value)
+    elsif value.is_a?(Py::Dict)
+      keys = value.keys.to_a.map { |key| Py.str(key) }
+      keys = keys.sort if sort_keys
+      parts = keys.map { |key| quote_json(key) + ": " + dump_value(value[key], sort_keys) }
+      "{" + parts.join(", ") + "}"
+    elsif value.is_a?(Array) || value.is_a?(Py::Tuple)
+      "[" + value.to_a.map { |item| dump_value(item, sort_keys) }.join(", ") + "]"
+    else
+      quote_json(Py.str(value))
+    end
+  end
+
+  def self.quote_json(value)
+    out = "\""
+    index = 0
+    while index < value.length
+      ch = value[index, 1]
+      code = ch.ord
+      if ch == "\""
+        out += "\\\""
+      elsif ch == "\\"
+        out += "\\\\"
+      elsif ch == "\n"
+        out += "\\n"
+      elsif ch == "\r"
+        out += "\\r"
+      elsif ch == "\t"
+        out += "\\t"
+      elsif code < 32
+        text = code.to_s(16).rjust(4, "0")
+        out += "\\u" + text
+      else
+        out += ch
+      end
+      index += 1
+    end
+    out + "\""
+  end
+end
+
+module Funtools
+  def self.reduce(function, iterable, initial = nil)
+    values = Py.to_array(iterable)
+    index = 0
+    result = initial
+    if result.nil? && !values.empty?
+      result = values[0]
+      index = 1
+    end
+    while index < values.length
+      result = PyCall.call(function, [result, values[index]], Py::Dict.new)
+      index += 1
+    end
+    result
+  end
+
+  def self.partial(function, *fixed)
+    Proc.new do |*args|
+      PyCall.call(function, fixed + args, Py::Dict.new)
+    end
+  end
+
+  def self.wraps(wrapped)
+    Proc.new { |value| value }
+  end
+
+  def self.lru_cache(*args)
+    if args.length == 1 && (args[0].is_a?(Method) || args[0].is_a?(Proc))
+      return args[0]
+    end
+    Proc.new { |value| value }
+  end
+
+  def self.cache(user_function)
+    user_function
+  end
+end
+
+module Itertools
+  def self.count(start = 0, step = 1)
+    Enumerator.new do |yielder|
+      value = start
+      loop do
+        yielder.yield(value)
+        value += step
+      end
+    end
+  end
+
+  def self.repeat(value, times = nil)
+    Enumerator.new do |yielder|
+      if times.nil?
+        loop { yielder.yield(value) }
+      else
+        times.times { yielder.yield(value) }
+      end
+    end
+  end
+
+  def self.each_item(iterable)
+    if iterable.is_a?(Enumerator)
+      iterable.each { |item| yield item }
+    else
+      Py.seq(iterable).each { |item| yield item }
+    end
+  end
+
+  def self.chain(*iterables)
+    Enumerator.new do |yielder|
+      iterables.each { |iterable| each_item(iterable) { |item| yielder.yield(item) } }
+    end
+  end
+
+  def self.islice(iterable, *args)
+    if args.length == 1
+      start = 0
+      stop = args[0]
+      step = 1
+    else
+      start = args[0] || 0
+      stop = args.length > 1 ? args[1] : nil
+      step = args.length > 2 ? args[2] : 1
+    end
+    Enumerator.new do |yielder|
+      index = 0
+      each_item(iterable) do |item|
+        break if !stop.nil? && index >= stop
+        yielder.yield(item) if index >= start && ((index - start) % step == 0)
+        index += 1
+      end
+    end
+  end
+
+  def self.starmap(function, iterable)
+    Enumerator.new do |yielder|
+      each_item(iterable) { |items| yielder.yield(PyCall.call(function, Py.to_array(items), Py::Dict.new)) }
+    end
+  end
+
+  def self.zip_longest(*iterables)
+    arrays = iterables.map { |iterable| Py.to_array(iterable) }
+    fill = nil
+    if !arrays.empty? && arrays[arrays.length - 1].is_a?(Py::Dict)
+      options = arrays.pop
+      fill = options["fillvalue"] if options.key?("fillvalue")
+    end
+    length = arrays.map { |array| array.length }.max || 0
+    result = []
+    index = 0
+    while index < length
+      row = arrays.map { |array| index < array.length ? array[index] : fill }
+      result << Py.tuple(row)
+      index += 1
+    end
+    result.each
+  end
+
+  def self.combinations(iterable, count)
+    values = Py.to_array(iterable)
+    result = []
+    combination(values, count, 0, [], result)
+    result.each
+  end
+
+  def self.combination(values, count, start, current, result)
+    if current.length == count
+      result << Py.tuple(current.dup)
+      return
+    end
+    index = start
+    while index < values.length
+      current << values[index]
+      combination(values, count, index + 1, current, result)
+      current.pop
+      index += 1
+    end
+  end
+
+  def self.permutations(iterable, count = nil)
+    values = Py.to_array(iterable)
+    count = values.length if count.nil?
+    result = []
+    permutation(values, count, [], result)
+    result.each
+  end
+
+  def self.permutation(values, count, current, result)
+    if current.length == count
+      result << Py.tuple(current.dup)
+      return
+    end
+    values.each do |value|
+      next if current.include?(value)
+      current << value
+      permutation(values, count, current, result)
+      current.pop
+    end
+  end
+
+  def self.product(*iterables)
+    arrays = iterables.map { |iterable| Py.to_array(iterable) }
+    result = [[]]
+    arrays.each do |array|
+      expanded = []
+      result.each { |prefix| array.each { |item| expanded << (prefix + [item]) } }
+      result = expanded
+    end
+    result.map { |items| Py.tuple(items) }.each
+  end
+
+  def self.takewhile(predicate, iterable)
+    Enumerator.new do |yielder|
+      each_item(iterable) do |item|
+        break unless Py.truthy(PyCall.call(predicate, [item], Py::Dict.new))
+        yielder.yield(item)
+      end
+    end
+  end
+
+  def self.dropwhile(predicate, iterable)
+    Enumerator.new do |yielder|
+      dropping = true
+      each_item(iterable) do |item|
+        if dropping && Py.truthy(PyCall.call(predicate, [item], Py::Dict.new))
+          next
+        end
+        dropping = false
+        yielder.yield(item)
+      end
+    end
+  end
+end
+
+module EnumShim
+  class Member
+    attr_reader :name, :value
+
+    def initialize(owner, name, value)
+      @owner = owner
+      @name = name
+      @value = value
+    end
+
+    def to_s
+      @owner.name + "." + @name
+    end
+
+    def inspect
+      to_s
+    end
+
+    def ==(other)
+      equal?(other)
+    end
+
+    def hash
+      object_id
+    end
+  end
+
+  class EnumObject
+    def initialize(name, values)
+      @name = name
+      @members = []
+      if values.is_a?(String)
+        values.split.each_with_index { |item, index| add_item(item, index + 1) }
+      elsif values.is_a?(Py::Dict)
+        values.each { |key| add_item(Py.str(key), values[key]) }
+      else
+        Py.to_array(values).each_with_index { |item, index| add_item(Py.str(item), index + 1) }
+      end
+    end
+
+    def name
+      @name
+    end
+
+    def add_item(name, value)
+      @members << Member.new(self, name, value)
+    end
+
+    def __getattr__(name)
+      @members.each { |member| return member if member.name == name }
+      raise Py::AttributeError, "'" + @name + "' has no member '" + name.to_s + "'"
+    end
+
+    def __iter__
+      @members.each
+    end
+
+    def each
+      @members.each { |member| yield member }
+    end
+
+    def __len__
+      @members.length
+    end
+
+    def length
+      @members.length
+    end
+
+    def to_s
+      "<enum '" + @name + "'>"
+    end
+
+    def inspect
+      to_s
+    end
+  end
+
+  def self.Enum(name, values)
+    EnumObject.new(Py.str(name), values)
+  end
+
+  def self.IntEnum(name, values)
+    Enum(name, values)
+  end
+end
+
+class PyTimedelta
+  attr_reader :days, :seconds, :microseconds
+
+  def initialize(days = 0, seconds = 0, microseconds = 0, weeks = 0)
+    total = days + weeks * 7
+    total_seconds = seconds + microseconds / 1000000.0
+    extra_days = (total_seconds / 86400.0).floor
+    @days = total + extra_days
+    remaining = total_seconds - extra_days * 86400.0
+    @seconds = remaining.floor
+    @microseconds = ((remaining - @seconds) * 1000000).round
+  end
+
+  def total_seconds
+    @days * 86400.0 + @seconds + @microseconds / 1000000.0
+  end
+
+  def +(other)
+    PyTimedelta.new(@days + other.days, @seconds + other.seconds,
+                    @microseconds + other.microseconds)
+  end
+
+  def -(other)
+    PyTimedelta.new(@days - other.days, @seconds - other.seconds,
+                    @microseconds - other.microseconds)
+  end
+
+  def *(count)
+    PyTimedelta.new(@days * count, @seconds * count, @microseconds * count)
+  end
+
+  def ==(other)
+    other.is_a?(PyTimedelta) && @days == other.days &&
+      @seconds == other.seconds && @microseconds == other.microseconds
+  end
+
+  def to_s
+    "datetime.timedelta(days=#{@days}, seconds=#{@seconds}, microseconds=#{@microseconds})"
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+class PyDate
+  attr_reader :year, :month, :day
+
+  def initialize(year, month, day)
+    @year = year
+    @month = month
+    @day = day
+  end
+
+  def self.today
+    now = ::Time.now
+    new(now.year, now.month, now.day)
+  end
+
+  def self.fromtimestamp(value)
+    moment = ::Time.at(value)
+    new(moment.year, moment.month, moment.day)
+  end
+
+  def isoformat
+    @year.to_s.rjust(4, "0") + "-" + @month.to_s.rjust(2, "0") + "-" + @day.to_s.rjust(2, "0")
+  end
+
+  def to_s
+    isoformat
+  end
+
+  def inspect
+    "datetime.date(" + @year.to_s + ", " + @month.to_s + ", " + @day.to_s + ")"
+  end
+
+  def weekday
+    days = PyDate.days_from_civil(@year, @month, @day)
+    (days + 4) % 7
+  end
+
+  def self.days_from_civil(year, month, day)
+    y = month <= 2 ? year - 1 : year
+    era = (y >= 0 ? y : y - 399) / 400
+    yoe = y - era * 400
+    mp = (month + 9) % 12
+    doy = (153 * mp + 2) / 5 + day - 1
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146097 + doe - 719468
+  end
+
+  def self.civil_from_days(days)
+    z = days + 719468
+    era = (z >= 0 ? z : z - 146096) / 146097
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp = (5 * doy + 2) / 153
+    day = doy - (153 * mp + 2) / 5 + 1
+    month = mp < 10 ? mp + 3 : mp - 9
+    [y + (month <= 2 ? 1 : 0), month, day]
+  end
+
+  def +(other)
+    if other.is_a?(PyTimedelta)
+      parts = PyDate.civil_from_days(PyDate.days_from_civil(@year, @month, @day) + other.days)
+      return PyDate.new(parts[0], parts[1], parts[2])
+    end
+    raise Py::TypeError, "unsupported operand"
+  end
+
+  def -(other)
+    if other.is_a?(PyTimedelta)
+      parts = PyDate.civil_from_days(PyDate.days_from_civil(@year, @month, @day) - other.days)
+      return PyDate.new(parts[0], parts[1], parts[2])
+    end
+    if other.is_a?(PyDate)
+      return PyTimedelta.new(PyDate.days_from_civil(@year, @month, @day) -
+                             PyDate.days_from_civil(other.year, other.month, other.day))
+    end
+    raise Py::TypeError, "unsupported operand"
+  end
+
+  def <=>(other)
+    [year, month, day] <=> [other.year, other.month, other.day]
+  end
+
+  include Comparable
+
+  def ==(other)
+    other.is_a?(PyDate) && year == other.year && month == other.month && day == other.day
+  end
+
+  def hash
+    [year, month, day].hash
+  end
+
+  def strftime(format)
+    text = format
+    text = text.gsub("%Y", year.to_s.rjust(4, "0"))
+    text = text.gsub("%m", month.to_s.rjust(2, "0"))
+    text = text.gsub("%d", day.to_s.rjust(2, "0"))
+    text
+  end
+end
+
+class PyDatetime < PyDate
+  attr_reader :hour, :minute, :second, :microsecond
+
+  def initialize(year, month, day, hour = 0, minute = 0, second = 0, microsecond = 0)
+    super(year, month, day)
+    @hour = hour
+    @minute = minute
+    @second = second
+    @microsecond = microsecond
+  end
+
+  def self.now
+    moment = ::Time.now
+    new(moment.year, moment.month, moment.day, moment.hour, moment.min,
+        moment.sec, moment.usec)
+  end
+
+  def self.today
+    now
+  end
+
+  def date
+    PyDate.new(year, month, day)
+  end
+
+  def isoformat(separator = "T")
+    date_part = super()
+    time_part = @hour.to_s.rjust(2, "0") + ":" + @minute.to_s.rjust(2, "0") +
+      ":" + @second.to_s.rjust(2, "0")
+    time_part += "." + @microsecond.to_s.rjust(6, "0") if @microsecond != 0
+    date_part + separator + time_part
+  end
+
+  def to_s
+    isoformat(" ")
+  end
+
+  def inspect
+    "datetime.datetime(" + year.to_s + ", " + month.to_s + ", " + day.to_s + ", " +
+      @hour.to_s + ", " + @minute.to_s + ", " + @second.to_s + ")"
+  end
+
+  def <=>(other)
+    [year, month, day, @hour, @minute, @second, @microsecond] <=>
+      [other.year, other.month, other.day, other.hour, other.minute, other.second, other.microsecond]
+  end
+
+  def ==(other)
+    other.is_a?(PyDatetime) && [year, month, day, @hour, @minute, @second, @microsecond] ==
+      [other.year, other.month, other.day, other.hour, other.minute, other.second, other.microsecond]
+  end
+
+  def hash
+    [year, month, day, @hour, @minute, @second, @microsecond].hash
+  end
+
+  def strftime(format)
+    super(format).gsub("%H", @hour.to_s.rjust(2, "0"))
+      .gsub("%M", @minute.to_s.rjust(2, "0"))
+      .gsub("%S", @second.to_s.rjust(2, "0"))
+  end
+end
+
+module DatetimeModule
+  def self.date(*args)
+    PyDate.new(*args)
+  end
+
+  def self.datetime(*args)
+    PyDatetime.new(*args)
+  end
+
+  def self.timedelta(*args)
+    PyTimedelta.new(*args)
+  end
+
+  def self.MINYEAR
+    1
+  end
+
+  def self.MAXYEAR
+    9999
+  end
+end
+
+module PyHostBridge
+  class HostModule
+    def initialize(name, values)
+      @name = name
+      @values = values
+    end
+
+    def __getattr__(name)
+      if @values.key?(name)
+        return @values[name]
+      end
+      raise Py::AttributeError, "module '" + @name + "' has no attribute '" + name.to_s + "'"
+    end
+
+    def __setattr__(name, value)
+      @values[name] = value
+    end
+
+    def __dir__
+      @values.keys
+    end
+
+    def __repr__
+      "<module '" + @name + "'>"
+    end
+
+    def inspect
+      __repr__
+    end
+  end
+
+  def self.registered?(name)
+    modules.key?(name)
+  end
+
+  def self.register(name, values)
+    dict = Py::Dict.new
+    if values.is_a?(Py::Dict)
+      values.each { |key| dict[key] = values[key] }
+    elsif values.is_a?(Hash)
+      values.each { |key, value| dict[key.to_s] = value }
+    else
+      raise Py::TypeError, "host module must be a mapping"
+    end
+    modules[name] = HostModule.new(name, dict)
+    nil
+  end
+
+  def self.module(name)
+    modules[name]
+  end
+
+  def self.unregister(name)
+    modules.delete(name)
+    nil
+  end
+
+  def self.modules
+    @modules ||= {}
+  end
+end
+
 module PyCall
   class Kwargs
     attr_reader :pairs
@@ -6912,8 +8031,7 @@ module PyCall
     nil
   end
 
-  def self.native_call(callable, args, kwargs)
-    params = callable.parameters
+  def self.bind_native_params(params, args, kwargs)
     positional = args.dup
     used = []
     if positional.length < params.length
@@ -6938,7 +8056,40 @@ module PyCall
         raise Py::TypeError, "got an unexpected keyword argument '" + name.to_s + "'"
       end
     end
-    callable.call(*positional)
+    positional
+  end
+
+  def self.native_call(callable, args, kwargs)
+    callable.call(*bind_native_params(callable.parameters, args, kwargs))
+  end
+
+  def self.property(args, kwargs)
+    getter = args.length > 0 ? args[0] : nil
+    setter = args.length > 1 ? args[1] : nil
+    deleter = args.length > 2 ? args[2] : nil
+    doc = kwargs.key?("doc") ? kwargs["doc"] : (args.length > 3 ? args[3] : nil)
+    if kwargs.key?("fget")
+      getter = kwargs["fget"]
+    end
+    if kwargs.key?("fset")
+      setter = kwargs["fset"]
+    end
+    if kwargs.key?("fdel")
+      deleter = kwargs["fdel"]
+    end
+    PropertyObject.new(getter, setter, deleter, doc)
+  end
+
+  def self.apply(decorator, value)
+    call(decorator, [value], Py::Dict.new)
+  end
+
+  def self.raise_from(exception, cause)
+    if exception.is_a?(Py::BaseException)
+      exception.py_cause = cause
+      exception.py_suppress_context = cause.nil?
+    end
+    raise exception
   end
 
   def self.call(callable, args, kwargs)
@@ -6948,7 +8099,11 @@ module PyCall
       return callable.call(*args)
     end
     if callable.is_a?(Class)
-      return callable.new(*(args + [Kwargs.new(kwargs)]))
+      params = callable.instance_method(:initialize).parameters
+      if params.length == 1 && params[0][0] == :rest
+        return callable.new(*(args + [Kwargs.new(kwargs)]))
+      end
+      return callable.new(*bind_native_params(params, args, kwargs))
     end
     if callable.is_a?(Method)
       receiver = callable.receiver
@@ -7713,5 +8868,39 @@ module CollectionsExtra
     def data
       String.new(self)
     end
+  end
+end
+
+class Enumerator
+  def py_mark_closed
+    @py_closed = true
+  end
+
+  def py_closed?
+    @py_closed || false
+  end
+
+  def py_send(value = nil)
+    raise Py::StopIteration, "generator closed" if py_closed?
+    begin
+      if value.nil?
+        self.next
+      else
+        feed(value)
+      end
+    rescue StopIteration
+      py_mark_closed
+      raise Py::StopIteration, ""
+    end
+  end
+
+  def py_close
+    @py_closed = true
+    nil
+  end
+
+  def py_throw(exception_type, value = nil)
+    py_mark_closed
+    raise exception_type, value.nil? ? "" : value.to_s
   end
 end

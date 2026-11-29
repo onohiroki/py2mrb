@@ -197,6 +197,14 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		c.compileBuiltinValue(s, name, dst)
 		return
 	}
+	if s.kind == scopeClass {
+		selfReg := s.alloc(1)
+		s.emit(bytecode.OpLOADSELF, uint32(selfReg))
+		nameReg := s.alloc(1)
+		c.compileStringLiteral(s, nameReg, name)
+		c.emitPyCall(s, "getattr", []int{selfReg, nameReg}, dst)
+		return
+	}
 	s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
 }
 
@@ -243,6 +251,10 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 	case "frozenset":
 		c.loadPyModule(s, base)
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("FrozenSet"))
+		s.emitMove(dst, base)
+		return
+	case "property":
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PropertyObject"))
 		s.emitMove(dst, base)
 		return
 	case "Ellipsis":
@@ -502,6 +514,12 @@ func (c *Compiler) buildKwargsDict(s *scope, keywords []*ast.Keyword) int {
 func (c *Compiler) compileKeywordCall(s *scope, fn ast.Expr, args []ast.Expr, keywords []*ast.Keyword, dst int) {
 	if name, ok := fn.(*ast.Name); ok {
 		_, isLocal := s.locals[name.Id]
+		if !isLocal && !s.info.globals[name.Id] && name.Id == "property" {
+			argArray := c.buildArgsArray(s, args)
+			kwDict := c.buildKwargsDict(s, keywords)
+			c.emitModuleCall(s, "PyCall", "property", []int{argArray, kwDict}, dst)
+			return
+		}
 		if !isLocal && !s.info.globals[name.Id] && c.isBuiltin(name.Id) {
 			argArray := c.buildArgsArray(s, args)
 			kwDict := c.buildKwargsDict(s, keywords)
@@ -613,6 +631,16 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 				c.compileExpr(s, arg, base+1+i)
 			}
 			s.emit(bytecode.OpSSEND, uint32(base), s.sym(s.funcName(name)), uint32(len(args)))
+			s.emitMove(dst, base)
+			return
+		}
+		if name == "property" && !s.info.globals[name] {
+			base := s.alloc(1 + len(args))
+			s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PropertyObject"))
+			for i, arg := range args {
+				c.compileExpr(s, arg, base+1+i)
+			}
+			s.emit(bytecode.OpSEND, uint32(base), s.sym("new"), uint32(len(args)))
 			s.emitMove(dst, base)
 			return
 		}

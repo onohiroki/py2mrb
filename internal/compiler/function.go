@@ -23,32 +23,36 @@ func functionParams(args *ast.Arguments) (params []*ast.Arg, defaults []ast.Expr
 
 func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inClass bool) {
 	decorator := ""
-	ignored := len(def.DecoratorList) > 0
+	var decorators []ast.Expr
 	for _, item := range def.DecoratorList {
-		if !isIgnoredDecorator(item) {
-			ignored = false
-			break
+		if isIgnoredDecorator(item) {
+			continue
 		}
-	}
-	if ignored {
-		decorator = "ignored"
-	} else if len(def.DecoratorList) > 0 {
-		if !inClass || len(def.DecoratorList) != 1 {
-			c.failNode(def, "decorators are not implemented yet")
-			return
+		if inClass {
+			if name, ok := item.(*ast.Name); ok {
+				switch name.Id {
+				case "staticmethod", "classmethod", "property":
+					decorator = name.Id
+					continue
+				}
+			}
+			if attr, ok := item.(*ast.Attribute); ok {
+				if base, ok := attr.Value.(*ast.Name); ok &&
+					(attr.Attr == "setter" || attr.Attr == "getter" || attr.Attr == "deleter") {
+					suffix := "get"
+					if attr.Attr == "setter" {
+						suffix = "set"
+					} else if attr.Attr == "deleter" {
+						suffix = "del"
+					}
+					decorator = "property_" + suffix + ":" + base.Id
+					continue
+				}
+			}
+			// Other method decorators are accepted but not applied.
+			continue
 		}
-		name, ok := def.DecoratorList[0].(*ast.Name)
-		if !ok {
-			c.failNode(def, "decorators are not implemented yet")
-			return
-		}
-		switch name.Id {
-		case "staticmethod", "classmethod", "property":
-			decorator = name.Id
-		default:
-			c.failNode(def, "decorator @%s is not implemented yet", name.Id)
-			return
-		}
+		decorators = append(decorators, item)
 	}
 	asStatic := decorator == "staticmethod"
 	asClass := decorator == "classmethod"
@@ -67,6 +71,12 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 	methodName := rubyName(def.Name)
 	if decorator == "property" {
 		methodName = "__py_property_" + methodName
+	} else if strings.HasPrefix(decorator, "property_set:") {
+		methodName = "__py_property_set_" + decorator[len("property_set:"):]
+	} else if strings.HasPrefix(decorator, "property_del:") {
+		methodName = "__py_property_del_" + decorator[len("property_del:"):]
+	} else if strings.HasPrefix(decorator, "property_get:") {
+		methodName = "__py_property_" + decorator[len("property_get:"):]
 	}
 	if asStatic || asClass {
 		parent.emit(bytecode.OpLOADSELF, uint32(base))
@@ -76,6 +86,12 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 	funcSym := rubyName(def.Name)
 	if decorator == "property" {
 		funcSym = "__py_property_" + funcSym
+	} else if strings.HasPrefix(decorator, "property_set:") {
+		funcSym = "__py_property_set_" + decorator[len("property_set:"):]
+	} else if strings.HasPrefix(decorator, "property_del:") {
+		funcSym = "__py_property_del_" + decorator[len("property_del:"):]
+	} else if strings.HasPrefix(decorator, "property_get:") {
+		funcSym = "__py_property_" + decorator[len("property_get:"):]
 	}
 	if !inClass {
 		funcSym = parent.funcName(def.Name)
@@ -89,6 +105,11 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 		parent.emit(bytecode.OpSETGV, uint32(methodReg), parent.sym(parent.globalName(def.Name)))
 		parent.info.globals[def.Name] = true
 		parent.info.funcs[def.Name] = true
+		if len(decorators) > 0 {
+			c.applyDecorators(parent, decorators, methodReg)
+			parent.emit(bytecode.OpSETGV, uint32(methodReg), parent.sym(parent.globalName(def.Name)))
+			parent.info.funcs[def.Name] = false
+		}
 	}
 }
 
@@ -315,6 +336,16 @@ func (c *Compiler) compileBindValue(s *scope, bound, index, slot int, defaultExp
 		c.emitModuleCall(s, "PyCall", "missing_arg", []int{nameReg}, out)
 	}
 	s.asm.bind(doneLabel)
+}
+
+func (c *Compiler) applyDecorators(s *scope, decorators []ast.Expr, value int) {
+	for i := len(decorators) - 1; i >= 0; i-- {
+		dec := s.alloc(1)
+		c.compileExpr(s, decorators[i], dec)
+		out := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "apply", []int{dec, value}, out)
+		s.emitMove(value, out)
+	}
 }
 
 func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, params []*ast.Arg) *bytecode.Irep {
@@ -555,10 +586,6 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 		c.failNode(def, "class keywords (metaclasses) are not implemented yet")
 		return
 	}
-	if len(def.DecoratorList) > 0 {
-		c.failNode(def, "decorators are not implemented yet")
-		return
-	}
 	base := parent.alloc(2)
 	parent.emit(bytecode.OpLOADNIL, uint32(base))
 	if len(def.Bases) >= 1 {
@@ -578,12 +605,15 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	}
 	index := parent.irep.AddChild(child)
 	parent.emit(bytecode.OpEXEC, uint32(base), uint32(index))
+	if len(def.DecoratorList) > 0 {
+		c.applyDecorators(parent, def.DecoratorList, base)
+	}
 	if parent.kind == scopeMethod {
 		c.assignTarget(parent, &ast.Name{Base: def.Base, Id: def.Name}, base, false)
 	} else {
 		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(parent.globalName(def.Name)))
 		parent.info.globals[def.Name] = true
-		parent.info.classes[def.Name] = true
+		parent.info.classes[def.Name] = len(def.DecoratorList) == 0
 	}
 }
 
