@@ -185,9 +185,9 @@ MRO, project module imports, `bytes`/`bytearray`, async, threads, and most of
 the standard library.
 
 Known divergences include CPython's 17-digit shortest float repr (the runtime
-uses the VM's shorter representation), `reversed()` returning a list instead of
-an iterator, eager generator expressions, and the lack of CPython-style
-traceback formatting.
+uses the VM's shorter representation), printed forms of iterator objects
+(`reversed`, `map`, `filter`, `enumerate`, `zip`), eager generator
+expressions, and the lack of CPython-style traceback formatting.
 
 ## Example
 

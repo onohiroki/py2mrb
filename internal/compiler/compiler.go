@@ -204,6 +204,13 @@ func collectGlobalStmt(info *programInfo, stmt ast.Stmt) {
 	}
 }
 
+var unavailableNames = map[string]bool{
+	"eval": true, "exec": true, "compile": true, "globals": true,
+	"locals": true, "vars": true, "__import__": true, "breakpoint": true,
+	"bytes": true, "bytearray": true, "memoryview": true, "complex": true,
+	"frozenset": true, "help": true, "exit": true, "quit": true,
+}
+
 var exceptionNames = map[string]bool{
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
 	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,

@@ -139,6 +139,12 @@ func (c *Compiler) compileConstant(s *scope, e *ast.Constant, dst int) {
 }
 
 func (c *Compiler) compileName(s *scope, name string, dst int) {
+	if unavailableNames[name] {
+		if _, ok := s.locals[name]; !ok {
+			c.failNode(nil, "%s is not available in the macro-language profile", name)
+			return
+		}
+	}
 	if slot, ok := s.locals[name]; ok {
 		s.emitMove(dst, slot)
 		return
@@ -520,6 +526,10 @@ func (c *Compiler) compileSuperInit(s *scope, args []ast.Expr, dst int) {
 
 func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst int) {
 	name := fn.Id
+	if _, isLocal := s.locals[name]; !isLocal && unavailableNames[name] {
+		c.failNode(fn, "%s is not available in the macro-language profile", name)
+		return
+	}
 	if _, isLocal := s.locals[name]; !isLocal {
 		if c.info.classes[name] {
 			base := s.alloc(1 + len(args))

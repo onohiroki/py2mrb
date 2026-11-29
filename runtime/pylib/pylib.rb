@@ -373,7 +373,11 @@ module Py
     end
 
     def to_s
-      "range(" + @first.to_s + ", " + @last.to_s + ", " + @step.to_s + ")"
+      if @step == 1
+        "range(" + @first.to_s + ", " + @last.to_s + ")"
+      else
+        "range(" + @first.to_s + ", " + @last.to_s + ", " + @step.to_s + ")"
+      end
     end
   end
 
@@ -756,6 +760,8 @@ module Py
       container.include?(item)
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
       container.to_a.include?(item)
+    elsif container.is_a?(Enumerator)
+      to_array(container).include?(item)
     else
       container.include?(item)
     end
@@ -1352,6 +1358,18 @@ module Py
     line.nil? ? "" : line.chomp
   end
 
+  def self.open(path, mode = "r")
+    raise Py::OSError, "file access is not available in this runtime"
+  end
+
+  def self.dir(value)
+    if value.respond_to?(:methods)
+      value.methods.map { |name| name.to_s }
+    else
+      []
+    end
+  end
+
   def self.object
     Object.new
   end
@@ -1625,13 +1643,13 @@ module Py
   end
 
   def self.sorted(value, reverse = false)
-    result = value.to_a.sort
+    result = to_array(value).sort
     result.reverse! if reverse
     result
   end
 
   def self.reversed(value)
-    to_array(value).reverse
+    to_array(value).reverse.each
   end
 
   def self.any(value)
@@ -1755,12 +1773,12 @@ module Py
   end
 
   def self.min(*args)
-    values = args.length == 1 ? args[0].to_a : args
+    values = args.length == 1 ? to_array(args[0]) : args
     values.min
   end
 
   def self.max(*args)
-    values = args.length == 1 ? args[0].to_a : args
+    values = args.length == 1 ? to_array(args[0]) : args
     values.max
   end
 
@@ -1771,20 +1789,21 @@ module Py
       result << Py.tuple([index, item])
       index += 1
     end
-    result
+    result.each
   end
 
   def self.zip(*values)
     result = []
-    length = values.map { |value| value.length }.min
+    arrays = values.map { |value| to_array(value) }
+    length = arrays.map { |value| value.length }.min
     index = 0
     while index < length
       row = []
-      values.each { |value| row << value[index] }
+      arrays.each { |value| row << value[index] }
       result << Py.tuple(row)
       index += 1
     end
-    result
+    result.each
   end
 
   def self.map(function, *values)
@@ -1794,7 +1813,7 @@ module Py
     else
       zip(*values).each { |row| result << call(function, row.to_a) }
     end
-    result
+    result.each
   end
 
   def self.filter(function, value)
@@ -1803,6 +1822,6 @@ module Py
       keep = function.nil? ? truthy(item) : truthy(call(function, [item]))
       result << item if keep
     end
-    result
+    result.each
   end
 end
