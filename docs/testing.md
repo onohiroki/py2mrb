@@ -135,9 +135,9 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 | Compile | 500 / 540 (92.6%) |
 | Skip output (`SKIP`) | 26 |
 | Timeout | 3 |
-| Exact output match | 316 |
-| Output mismatch | 155 |
-| Effective match rate | 316 / 471 (67.1% of runnable, non-skipped) |
+| Exact output match | 319 |
+| Output mismatch | 152 |
+| Effective match rate | 319 / 471 (67.7% of runnable, non-skipped) |
 | `tests/float` compile/run | 51 / 64 compiled, 51 exact matches |
 
 Binary data (`bytes`, `bytearray`, `memoryview`), `frozenset`, `struct`,

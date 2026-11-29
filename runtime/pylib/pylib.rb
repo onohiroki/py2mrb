@@ -5266,11 +5266,13 @@ module Py
     loop do
       begin
         if sent.is_a?(GeneratorSentException)
-          if iterator.respond_to?(:throw)
+          if PyCall.custom_method(iterator, "throw")
             item = iterator.throw(sent.exception)
           else
             raise sent.exception
           end
+        elsif !sent.nil? && PyCall.custom_method(iterator, "send")
+          item = iterator.send(sent)
         else
           item = Py.next(iterator)
         end
@@ -5280,7 +5282,7 @@ module Py
       begin
         sent = yielder.yield(item)
       rescue Py::GeneratorExit => exit_error
-        iterator.close if iterator.respond_to?(:close)
+        iterator.close if PyCall.custom_method(iterator, "close")
         raise exit_error
       rescue Py::Exception => error
         sent = GeneratorSentException.new(error)
@@ -5298,9 +5300,13 @@ module Py
         value.next
       end
     rescue => error
-      if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
+      if error.is_a?(Py::StopIteration)
         return default[0] unless default.empty?
         raise error
+      end
+      if error.class.to_s == "StopIteration"
+        return default[0] unless default.empty?
+        raise Py::StopIteration
       end
       raise error
     end
@@ -5360,20 +5366,6 @@ module Py
     end
   end
 
-  def self.call_star(callable, args)
-    return callable.new(*args) if callable.is_a?(Class)
-    begin
-      callable.call(*args)
-    rescue PY2MRB_MATH_DOMAIN_ERROR => error
-      raise Py::ValueError, error.to_s
-    rescue RangeError => error
-      raise Py::OverflowError, error.to_s
-    rescue NoMethodError => error
-      raise Py::TypeError, error.to_s
-    rescue Py::Exception => error
-      raise PyCall.annotate(error)
-    end
-  end
 
   def self.call_method_kw(object, name, args, kwargs)
     if object.is_a?(Array) && name == "sort"
@@ -5414,6 +5406,9 @@ module Py
       return kwargs["default"] if kwargs.key?("default")
       raise Py::KeyError.new(key)
     end
+    if name == "send" && custom_method?(object, "send")
+      return object.method(:send).call(*args)
+    end
     if object.is_a?(PyGenerator)
       case name
       when "next", "__next__"
@@ -5447,6 +5442,9 @@ module Py
       order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
       signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
       return call_method(object, name, length, order, signed)
+    end
+    if name == "send" && custom_method?(object, "send")
+      return object.method(:send).call(*args)
     end
     if object.is_a?(PyGenerator)
       case name
@@ -5499,6 +5497,9 @@ module Py
     name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
+    end
+    if name == "send" && custom_method?(object, "send")
+      return object.method(:send).call(*args)
     end
     if object.is_a?(PyGenerator)
       case name
@@ -5611,9 +5612,6 @@ module Py
     value.is_a?(Py::ByteArray) ? Py::ByteArray.new(data) : Py::Bytes.new(data)
   end
 
-  def self.bytes_tuple(value, data)
-    Py::Tuple.new(data.map { |item| bytes_kind(value, item) })
-  end
 
   def self.byte_trim(value, chars, left, right)
     raw = String.new(value)
@@ -6745,7 +6743,7 @@ module Py
   def self.zip(*values)
     result = []
     arrays = values.map { |value| to_array(value) }
-    length = arrays.map { |value| value.length }.min
+    length = arrays.empty? ? 0 : arrays.map { |value| value.length }.min
     index = 0
     while index < length
       row = []
@@ -6757,26 +6755,13 @@ module Py
   end
 
   def self.map(function, *values)
-    result = []
-    if values.length == 1
-      values[0].each { |item| result << call(function, [item]) }
-    else
-      zip(*values).each { |row| result << call(function, row.to_a) }
-    end
-    result.each
+    PyCall.map_items(function, *values)
   end
 
   def self.filter(function, value)
-    result = []
-    value.each do |item|
-      keep = function.nil? ? truthy(item) : truthy(call(function, [item]))
-      result << item if keep
-    end
-    result.each
+    PyCall.filter_items(function, value)
   end
-end
 
-class Integer
   def self.from_bytes(data, byteorder = "big", signed = false)
     raw = Py.binary_string(data)
     big = byteorder == "big"
@@ -8090,6 +8075,9 @@ class PyGenerator
       @closed = true
       @return_value = signal.value
       raise Py::StopIteration.new(@return_value)
+    rescue Py::StopIteration => error
+      @closed = true
+      raise Py::RuntimeError, "generator raised StopIteration"
     rescue FiberError => error
       @closed = true
       raise Py::StopIteration
@@ -8143,6 +8131,9 @@ class PyGenerator
     rescue GeneratorReturnSignal => signal
       @closed = true
       raise Py::StopIteration.new(signal.value)
+    rescue Py::StopIteration => stop
+      @closed = true
+      raise Py::RuntimeError, "generator raised StopIteration"
     end
     unless @fiber.alive?
       @closed = true
@@ -9354,6 +9345,38 @@ module PyCall
     raise GeneratorReturnSignal.new(value)
   end
 
+  def self.map_items(function, *values)
+    Enumerator.new do |yielder|
+      if values.length == 1
+        Py.seq(values[0]).each { |item| yielder.yield(Py.call(function, [item])) }
+      else
+        arrays = values.map { |value| Py.to_array(value) }
+        length = arrays.map { |array| array.length }.min
+        index = 0
+        while index < length
+          row = arrays.map { |array| array[index] }
+          yielder.yield(Py.call(function, row))
+          index += 1
+        end
+      end
+    end
+  end
+
+  def self.filter_items(function, value)
+    Enumerator.new do |yielder|
+      Py.seq(value).each do |item|
+        keep = function.nil? ? Py.truthy(item) : Py.truthy(Py.call(function, [item]))
+        yielder.yield(item) if keep
+      end
+    end
+  end
+
+  def self.custom_method(object, name)
+    return false unless object.respond_to?(name)
+    owner = object.method(name).owner
+    owner != Object && owner != Kernel && owner != BasicObject
+  end
+
   def self.next_item(iterator)
     begin
       value = Py.next(iterator)
@@ -10170,7 +10193,7 @@ class Enumerator
       end
     rescue StopIteration
       py_mark_closed
-      raise Py::StopIteration, ""
+      raise Py::StopIteration
     end
   end
 
