@@ -176,13 +176,13 @@ The current compiler implements:
 | Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |
 | Generators | generator functions with `yield`/`yield from`; generator expressions are eager iterators |
 | Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
-| Modules | project free imports are deferred; `math` and `sys` (`argv`, `exit`) are available |
+| Modules | project modules with `import`/`from ... import` (packages and aliases), `math`, `sys`, and a first set of runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
 Deferred: generator `send`/`throw`/`close`, `**kwargs` and keyword-only
 parameters, match rest/positional-class patterns, multiple inheritance and C3
-MRO, project module imports, `bytes`/`bytearray`, async, threads, and most of
-the standard library.
+MRO, relative imports, `import *`, `bytes`/`bytearray`, async, threads, and
+most of the standard library.
 
 Known divergences include CPython's 17-digit shortest float repr (the runtime
 uses the VM's shorter representation), printed forms of iterator objects

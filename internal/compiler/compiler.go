@@ -16,7 +16,8 @@ import (
 
 // Options controls compilation.
 type Options struct {
-	DebugInfo bool
+	DebugInfo  bool
+	LoadModule LoadModule
 }
 
 // Error is a located compile error.
@@ -41,6 +42,8 @@ type funcSig struct {
 }
 
 type programInfo struct {
+	Name    string
+	Prefix  string
 	globals map[string]bool
 	funcs   map[string]bool
 	classes map[string]bool
@@ -48,11 +51,14 @@ type programInfo struct {
 }
 
 type Compiler struct {
-	file string
-	src  []byte
-	opts Options
-	info *programInfo
-	err  error
+	file    string
+	src     []byte
+	opts    Options
+	info    *programInfo
+	modules map[string]*programInfo
+	units   []*moduleUnit
+	loading map[string]bool
+	err     error
 }
 
 // Compile compiles a parsed Python module into a top-level irep.
@@ -63,12 +69,36 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 	if mod == nil {
 		return nil, fmt.Errorf("compiler: nil module")
 	}
-	c := &Compiler{file: file, src: src, opts: opts}
-	c.info = collectProgramInfo(mod)
+	c := &Compiler{file: file, src: src, opts: opts, modules: make(map[string]*programInfo)}
+	c.info = collectProgramInfo(mod, "__main__", "")
+	if err := c.loadProject(mod); err != nil {
+		return nil, err
+	}
 	top := c.newScope(nil, scopeTop)
+	top.info = c.info
+
+	for _, unit := range c.units {
+		savedFile := c.file
+		c.file = unit.path
+		top.info = unit.info
+		top.aliases = make(map[string]string)
+		moduleName := top.alloc(1)
+		c.compileStringLiteral(top, moduleName, unit.name)
+		top.emit(bytecode.OpSETGV, uint32(moduleName), top.sym(top.globalName("__name__")))
+		for _, stmt := range unit.mod.Body {
+			c.compileStmt(top, stmt)
+		}
+		c.file = savedFile
+		if c.err != nil {
+			return nil, c.err
+		}
+	}
+
+	top.info = c.info
+	top.aliases = make(map[string]string)
 	nameReg := top.alloc(1)
 	c.compileStringLiteral(top, nameReg, "__main__")
-	top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(globalName("__name__")))
+	top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(top.globalName("__name__")))
 	programName := file
 	if programName == "" {
 		programName = "<string>"
@@ -119,13 +149,37 @@ func (c *Compiler) failNode(n ast.Node, format string, args ...any) {
 	c.fail(n.Pos(), format, args...)
 }
 
-func collectProgramInfo(mod *ast.Module) *programInfo {
+func (p *programInfo) globalName(name string) string {
+	if p.Prefix != "" {
+		return "$py_" + p.Prefix + name
+	}
+	return "$py_" + name
+}
+
+func (p *programInfo) funcName(name string) string {
+	if p.Prefix != "" {
+		return p.Prefix + rubyName(name)
+	}
+	return rubyName(name)
+}
+
+func (p *programInfo) className(name string) string {
+	if p.Prefix != "" {
+		return p.Prefix + name
+	}
+	return name
+}
+
+func collectProgramInfo(mod *ast.Module, name, prefix string) *programInfo {
 	info := &programInfo{
+		Name:    name,
+		Prefix:  prefix,
 		globals: make(map[string]bool),
 		funcs:   make(map[string]bool),
 		classes: make(map[string]bool),
 		sigs:    make(map[string]*funcSig),
 	}
+	info.globals["__name__"] = true
 	for _, stmt := range mod.Body {
 		collectGlobalStmt(info, stmt)
 	}
@@ -214,7 +268,7 @@ var unavailableNames = map[string]bool{
 var exceptionNames = map[string]bool{
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
 	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
-	"IndexError": true, "KeyError": true, "NameError": true,
+	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
 	"StopIteration": true, "TypeError": true, "ValueError": true,
 }
@@ -233,7 +287,7 @@ var builtins = map[string]bool{
 	"zip":           true,
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
 	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
-	"IndexError": true, "KeyError": true, "NameError": true,
+	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
 	"StopIteration": true, "TypeError": true, "ValueError": true,
 }
@@ -307,8 +361,7 @@ func rubyName(name string) string {
 	return name
 }
 
-func globalName(name string) string { return "$py_" + name }
-func ivarName(name string) string   { return "@" + rubyName(name) }
+func ivarName(name string) string { return "@" + rubyName(name) }
 
 func (c *Compiler) loadPyModule(s *scope, dst int) {
 	s.emit(bytecode.OpGETCONST, uint32(dst), s.sym("Py"))

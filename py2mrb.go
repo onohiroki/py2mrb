@@ -14,6 +14,10 @@ package py2mrb
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/onohiroki/go-mrbc/bytecode"
 	"github.com/onohiroki/py2mrb/frontend"
@@ -63,5 +67,38 @@ func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, err
 	if err != nil {
 		return nil, err
 	}
-	return compiler.Compile(ctx, mod, opts.FilePath, src, compiler.Options{DebugInfo: opts.DebugInfo})
+	return compiler.Compile(ctx, mod, opts.FilePath, src, compiler.Options{
+		DebugInfo:  opts.DebugInfo,
+		LoadModule: projectLoader(opts),
+	})
+}
+
+func projectLoader(opts Options) compiler.LoadModule {
+	dirs := make([]string, 0, len(opts.ModulePaths)+1)
+	if opts.FilePath != "" {
+		dirs = append(dirs, filepath.Dir(opts.FilePath))
+	}
+	dirs = append(dirs, opts.ModulePaths...)
+	return func(name string) ([]byte, string, error) {
+		if name == "" {
+			return nil, "", fmt.Errorf("empty module name")
+		}
+		rel := filepath.FromSlash(strings.ReplaceAll(name, ".", "/"))
+		for _, dir := range dirs {
+			candidates := []string{
+				filepath.Join(dir, rel+".py"),
+				filepath.Join(dir, rel, "__init__.py"),
+			}
+			for _, path := range candidates {
+				src, err := os.ReadFile(path)
+				if err == nil {
+					return src, path, nil
+				}
+				if !os.IsNotExist(err) {
+					return nil, path, err
+				}
+			}
+		}
+		return nil, "", fmt.Errorf("%w: module %q not found in %s", compiler.ErrModuleNotFound, name, strings.Join(dirs, ", "))
+	}
 }

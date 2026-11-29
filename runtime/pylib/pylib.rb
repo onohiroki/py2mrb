@@ -20,6 +20,7 @@ module Py
   class AttributeError < Exception; end
   class IndexError < Exception; end
   class KeyError < Exception; end
+  class ImportError < Exception; end
   class NameError < Exception; end
   class NotImplementedError < Exception; end
   class OSError < Exception; end
@@ -528,6 +529,781 @@ module Py
     def self.maxsize
       9223372036854775807
     end
+
+    def self.implementation
+      SysImplementation.new
+    end
+
+    def self.version
+      "3.13.0 (py2mrb)"
+    end
+
+    def self.version_info
+      Py.tuple([3, 13, 0, "final", 0])
+    end
+
+    def self.platform
+      "py2mrb"
+    end
+
+    def self.byteorder
+      "little"
+    end
+
+    def self.path
+      []
+    end
+
+    def self.print_exception(exception)
+      print(Py.str(exception) + "\n")
+      nil
+    end
+
+    def self.settrace(function = nil)
+      nil
+    end
+
+    def self.setprofile(function = nil)
+      nil
+    end
+  end
+
+  class SysImplementation
+    def name
+      "cpython"
+    end
+
+    def version
+      Py.tuple([3, 13, 0, "final", 0])
+    end
+
+    def cache_tag
+      "cpython-313"
+    end
+
+    def to_s
+      "sys.implementation(name='cpython', version=(3, 13, 0, 'final', 0))"
+    end
+  end
+
+  module GC
+    def self.collect
+      nil
+    end
+
+    def self.enable
+      nil
+    end
+
+    def self.disable
+      nil
+    end
+
+    def self.isenabled
+      true
+    end
+
+    def self.mem_free
+      1_000_000
+    end
+
+    def self.mem_alloc
+      0
+    end
+
+    def self.threshold(*args)
+      0
+    end
+  end
+
+  module MicroPython
+    def self.const(value)
+      value
+    end
+
+    def self.native(function = nil)
+      function
+    end
+
+    def self.viper(function = nil)
+      function
+    end
+
+    def self.mem_info(*args)
+      nil
+    end
+
+    def self.opt_level(level = nil)
+      0
+    end
+
+    def self.alloc_emergency_exception_buf(*args)
+      nil
+    end
+
+    def self.schedule(function, arg)
+      function.call(arg)
+      nil
+    end
+
+    def self.stack_use
+      0
+    end
+
+    def self.heap_lock
+      0
+    end
+
+    def self.heap_unlock
+      0
+    end
+
+    def self.qstr_info(*args)
+      nil
+    end
+
+    def self.kbd_intr(*args)
+      nil
+    end
+  end
+
+  class Namespace
+  end
+
+  module Types
+    SimpleNamespace = Py::Namespace
+
+    def self.ModuleType(name = "module")
+      object = Py::Namespace.new
+      object.instance_variable_set(:@__name__, name)
+      object
+    end
+  end
+
+  module Errno
+    def self.EPERM
+      1
+    end
+
+    def self.ENOENT
+      2
+    end
+
+    def self.EIO
+      5
+    end
+
+    def self.EACCES
+      13
+    end
+
+    def self.EEXIST
+      17
+    end
+
+    def self.EINVAL
+      22
+    end
+
+    def self.ENOSPC
+      28
+    end
+
+    def self.EAGAIN
+      11
+    end
+
+    def self.EWOULDBLOCK
+      11
+    end
+
+    def self.ETIMEDOUT
+      110
+    end
+
+    def self.ECONNRESET
+      104
+    end
+
+    def self.ENOTCONN
+      107
+    end
+
+    def self.EADDRINUSE
+      98
+    end
+
+    def self.ENOBUFS
+      105
+    end
+
+    def self.errorcode
+      values = Py::Dict.new
+      values[1] = "EPERM"
+      values[2] = "ENOENT"
+      values[5] = "EIO"
+      values[11] = "EAGAIN"
+      values[13] = "EACCES"
+      values[17] = "EEXIST"
+      values[22] = "EINVAL"
+      values[28] = "ENOSPC"
+      values[98] = "EADDRINUSE"
+      values[104] = "ECONNRESET"
+      values[105] = "ENOBUFS"
+      values[107] = "ENOTCONN"
+      values[110] = "ETIMEDOUT"
+      values
+    end
+  end
+
+  module Binascii
+    def self.hexlify(data)
+      out = ""
+      data.each_byte do |byte|
+        high = byte / 16
+        low = byte % 16
+        out += "0123456789abcdef"[high, 1] + "0123456789abcdef"[low, 1]
+      end
+      out
+    end
+
+    def self.unhexlify(data)
+      out = ""
+      index = 0
+      while index < data.length
+        high = "0123456789abcdef".index(data[index, 1].downcase)
+        low = "0123456789abcdef".index(data[index + 1, 1].downcase)
+        raise Py::ValueError, "non-hexadecimal number found" if high.nil? || low.nil?
+        out += (high * 16 + low).chr
+        index += 2
+      end
+      out
+    end
+
+    def self.a2b_base64(data)
+      raise Py::NotImplementedError, "a2b_base64 is not implemented yet"
+    end
+
+    def self.b2a_base64(data)
+      raise Py::NotImplementedError, "b2a_base64 is not implemented yet"
+    end
+  end
+
+  module IO
+    class StringIO
+      def initialize(initial = "")
+        @value = initial.to_s
+        @pos = 0
+        @closed = false
+      end
+
+      def write(value)
+        text = value.to_s
+        before = @value[0, @pos].to_s
+        after = @value[@pos, @value.length - @pos].to_s
+        @value = before + text + after
+        @pos += text.length
+        text.length
+      end
+
+      def read(size = -1)
+        if size.nil? || size < 0
+          text = @value[@pos, @value.length - @pos].to_s
+          @pos = @value.length
+          text
+        else
+          text = @value[@pos, size].to_s
+          @pos += text.length
+          text
+        end
+      end
+
+      def readline(size = -1)
+        rest = @value[@pos, @value.length - @pos].to_s
+        newline = rest.index("\n")
+        if newline.nil?
+          return read(size)
+        end
+        length = newline + 1
+        length = size if size >= 0 && size < length
+        text = rest[0, length]
+        @pos += text.length
+        text
+      end
+
+      def getvalue
+        @value
+      end
+
+      def seek(position, whence = 0)
+        if whence == 1
+          @pos += position
+        elsif whence == 2
+          @pos = @value.length + position
+        else
+          @pos = position
+        end
+        0
+      end
+
+      def tell
+        @pos
+      end
+
+      def close
+        @closed = true
+        nil
+      end
+
+      def closed?
+        @closed
+      end
+
+      def flush
+        nil
+      end
+    end
+
+    class BytesIO < StringIO
+    end
+  end
+
+  class Deque
+    include Enumerable
+
+    def initialize(initial = nil)
+      @items = []
+      if initial
+        initial.each { |item| @items << item }
+      end
+    end
+
+    def append(item)
+      @items << item
+      nil
+    end
+
+    def appendleft(item)
+      @items.insert(0, item)
+      nil
+    end
+
+    def pop
+      @items.pop
+    end
+
+    def popleft
+      @items.shift
+    end
+
+    def extend(items)
+      items.each { |item| @items << item }
+      nil
+    end
+
+    def extendleft(items)
+      items.each { |item| @items.insert(0, item) }
+      nil
+    end
+
+    def clear
+      @items.clear
+      nil
+    end
+
+    def length
+      @items.length
+    end
+
+    def [](index)
+      @items[index]
+    end
+
+    def []=(index, value)
+      @items[index] = value
+    end
+
+    def each(&block)
+      @items.each(&block)
+    end
+
+    def to_a
+      @items.dup
+    end
+
+    def to_s
+      "deque([" + @items.map { |item| Py.repr(item) }.join(", ") + "])"
+    end
+
+    def inspect
+      to_s
+    end
+  end
+
+  module Collections
+    OrderedDict = Py::Dict
+
+    def self.deque(initial = nil)
+      Py::Deque.new(initial)
+    end
+
+    def self.namedtuple(name, fields)
+      raise Py::NotImplementedError, "collections.namedtuple is not implemented yet"
+    end
+  end
+
+  module ArrayModule
+    class ArrayType
+      include Enumerable
+
+      def initialize(typecode, initial = nil)
+        @typecode = typecode
+        @items = []
+        if initial.is_a?(Integer)
+          index = 0
+          while index < initial
+            @items << 0
+            index += 1
+          end
+        elsif initial
+          initial.each { |item| @items << item }
+        end
+      end
+
+      def append(item)
+        @items << item
+        nil
+      end
+
+      def extend(items)
+        items.each { |item| @items << item }
+        nil
+      end
+
+      def length
+        @items.length
+      end
+
+      def [](index)
+        @items[index]
+      end
+
+      def []=(index, value)
+        @items[index] = value
+      end
+
+      def each(&block)
+        @items.each(&block)
+      end
+
+      def to_a
+        @items.dup
+      end
+
+      def tolist
+        @items.dup
+      end
+
+      def tobytes
+        out = ""
+        @items.each { |item| out += item.chr }
+        out
+      end
+
+      def typecode
+        @typecode
+      end
+
+      def +(other)
+        Py::ArrayModule::ArrayType.new(@typecode, @items + other.to_a)
+      end
+
+      def ==(other)
+        other.is_a?(Py::ArrayModule::ArrayType) && @items == other.to_a
+      end
+
+      def to_s
+        "array('" + @typecode.to_s + "', [" + @items.map { |item| Py.repr(item) }.join(", ") + "])"
+      end
+
+      def inspect
+        to_s
+      end
+    end
+
+    def self.array(typecode, initial = nil)
+      ArrayType.new(typecode, initial)
+    end
+  end
+
+  module Struct
+    def self.pack(format, *values)
+      raise Py::NotImplementedError, "struct.pack is not implemented yet"
+    end
+
+    def self.unpack(format, data)
+      raise Py::NotImplementedError, "struct.unpack is not implemented yet"
+    end
+
+    def self.calcsize(format)
+      raise Py::NotImplementedError, "struct.calcsize is not implemented yet"
+    end
+  end
+
+  module Time
+    def self.time
+      ::Time.now.to_f
+    end
+
+    def self.time_ns
+      (::Time.now.to_f * 1_000_000_000).to_i
+    end
+
+    def self.sleep(seconds)
+      sleep(seconds)
+      nil
+    end
+
+    def self.sleep_ms(milliseconds)
+      sleep(milliseconds / 1000.0)
+      nil
+    end
+
+    def self.sleep_us(microseconds)
+      sleep(microseconds / 1_000_000.0)
+      nil
+    end
+
+    def self.ticks_ms
+      (::Time.now.to_f * 1000).to_i
+    end
+
+    def self.ticks_us
+      (::Time.now.to_f * 1_000_000).to_i
+    end
+
+    def self.ticks_cpu
+      (::Time.now.to_f * 1_000_000).to_i
+    end
+
+    def self.ticks_diff(a, b)
+      a - b
+    end
+
+    def self.ticks_add(a, b)
+      a + b
+    end
+
+    def self.localtime(seconds = nil)
+      moment = seconds.nil? ? ::Time.now : ::Time.at(seconds)
+      Py.tuple([moment.year, moment.month, moment.day, moment.hour,
+                moment.min, moment.sec, (moment.wday + 6) % 7, moment.yday, -1])
+    end
+
+    def self.gmtime(seconds = nil)
+      moment = seconds.nil? ? ::Time.now : ::Time.at(seconds)
+      Py.tuple([moment.year, moment.month, moment.day, moment.hour,
+                moment.min, moment.sec, (moment.wday + 6) % 7, moment.yday, 0])
+    end
+
+    def self.mktime(value)
+      ::Time.local(value[0], value[1], value[2], value[3], value[4], value[5]).to_i
+    end
+
+    def self.strftime(format, seconds = nil)
+      moment = seconds.nil? ? ::Time.now : ::Time.at(seconds)
+      moment.strftime(format)
+    end
+  end
+
+  module Builtins
+    def self.abs(x)
+      Py.abs(x)
+    end
+
+    def self.all(x)
+      Py.all(x)
+    end
+
+    def self.any(x)
+      Py.any(x)
+    end
+
+    def self.bin(x)
+      Py.bin(x)
+    end
+
+    def self.bool(x = false)
+      Py.bool(x)
+    end
+
+    def self.callable(x)
+      Py.callable(x)
+    end
+
+    def self.chr(x)
+      Py.chr(x)
+    end
+
+    def self.dict(x = nil)
+      Py.dict(x)
+    end
+
+    def self.divmod(a, b)
+      Py.divmod(a, b)
+    end
+
+    def self.enumerate(x, start = 0)
+      Py.enumerate(x, start)
+    end
+
+    def self.filter(f, x)
+      Py.filter(f, x)
+    end
+
+    def self.float(x = 0.0)
+      Py.float(x)
+    end
+
+    def self.format(x, spec = "")
+      Py.format(x, spec)
+    end
+
+    def self.getattr_default(object, name, default)
+    begin
+      getattr(object, name)
+    rescue Py::AttributeError
+      default
+    end
+  end
+
+  def self.getattr(object, name, *default)
+      if default.empty?
+        Py.getattr(object, name)
+      else
+        Py.getattr_default(object, name, default[0])
+      end
+    end
+
+    def self.hasattr(object, name)
+      Py.hasattr(object, name)
+    end
+
+    def self.hash(x)
+      Py.hash(x)
+    end
+
+    def self.hex(x)
+      Py.hex(x)
+    end
+
+    def self.id(x)
+      Py.id(x)
+    end
+
+    def self.int(x = 0)
+      Py.int(x)
+    end
+
+    def self.isinstance(x, classes)
+      Py.isinstance(x, classes)
+    end
+
+    def self.iter(x)
+      Py.iter(x)
+    end
+
+    def self.len(x)
+      Py.len(x)
+    end
+
+    def self.list(x = [])
+      Py.list(x)
+    end
+
+    def self.map(f, *values)
+      Py.map(f, *values)
+    end
+
+    def self.max(*args)
+      Py.max(*args)
+    end
+
+    def self.min(*args)
+      Py.min(*args)
+    end
+
+    def self.next(x, *default)
+      if default.empty?
+        Py.next(x)
+      else
+        Py.next(x, default[0])
+      end
+    end
+
+    def self.oct(x)
+      Py.oct(x)
+    end
+
+    def self.ord(x)
+      Py.ord(x)
+    end
+
+    def self.pow(a, b)
+      Py.pow(a, b)
+    end
+
+    def self.print(*args)
+      Py.print_(*args)
+    end
+
+    def self.range(a = nil, b = nil, c = nil)
+      Py.range(a, b, c)
+    end
+
+    def self.repr(x)
+      Py.repr(x)
+    end
+
+    def self.reversed(x)
+      Py.reversed(x)
+    end
+
+    def self.round(x, n = 0)
+      Py.round(x, n)
+    end
+
+    def self.set(x = [])
+      Py.set(x)
+    end
+
+    def self.setattr(object, name, value)
+      Py.setattr(object, name, value)
+    end
+
+    def self.sorted(x, reverse = false)
+      Py.sorted(x, reverse)
+    end
+
+    def self.str(x = "")
+      Py.str(x)
+    end
+
+    def self.sum(x, start = 0)
+      Py.sum(x, start)
+    end
+
+    def self.tuple(x = [])
+      Py.tuple(x)
+    end
+
+    def self.type(x)
+      Py.type(x)
+    end
+
+    def self.zip(*values)
+      Py.zip(*values)
+    end
   end
 
   @program_name = ""
@@ -539,6 +1315,77 @@ module Py
 
   def self.argv
     [@program_name] + ARGV
+  end
+
+  def self.import_module(name)
+    case name
+    when "math"
+      Py::Math
+    when "sys"
+      Py::Sys
+    when "gc"
+      Py::GC
+    when "micropython"
+      Py::MicroPython
+    when "types"
+      Py::Types
+    when "errno"
+      Py::Errno
+    when "ubinascii", "binascii"
+      Py::Binascii
+    when "io"
+      Py::IO
+    when "collections"
+      Py::Collections
+    when "array"
+      Py::ArrayModule
+    when "struct"
+      Py::Struct
+    when "time"
+      Py::Time
+    when "builtins"
+      Py::Builtins
+    else
+      raise Py::ImportError, "No module named '" + name + "'"
+    end
+  end
+
+  def self.import_from(module_name, attr)
+    if module_name == "array" && attr == "array"
+      return Py::ArrayModule::ArrayType
+    end
+    mod = import_module(module_name)
+    if constant_export?(module_name, attr)
+      begin
+        return getattr(mod, attr)
+      rescue Py::AttributeError
+        raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
+      end
+    end
+    if mod.respond_to?(attr)
+      return getmethod(mod, attr)
+    end
+    raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
+  end
+
+  def self.constant_export?(module_name, attr)
+    case module_name
+    when "math"
+      ["pi", "e", "inf", "nan", "tau"].include?(attr)
+    when "sys"
+      ["argv", "maxsize", "version", "version_info", "platform", "byteorder",
+       "implementation", "path", "stdin", "stdout", "stderr"].include?(attr)
+    when "errno"
+      true
+    when "io"
+      ["StringIO", "BytesIO", "IOBase"].include?(attr)
+    when "collections"
+      ["OrderedDict", "deque"].include?(attr)
+    when "types"
+      attr == "SimpleNamespace"
+    else
+      false
+    end
   end
 
   def self.truthy(value)
@@ -574,6 +1421,8 @@ module Py
     if a.is_a?(String) && b.is_a?(String)
       a + b
     elsif a.is_a?(Array) && b.is_a?(Array)
+      a + b
+    elsif a.is_a?(Py::ArrayModule::ArrayType) && b.is_a?(Py::ArrayModule::ArrayType)
       a + b
     else
       num(a) + num(b)
@@ -785,8 +1634,10 @@ module Py
       value.length
     elsif value.is_a?(String)
       char_length(value)
-    else
+    elsif value.respond_to?(:length)
       value.length
+    else
+      raise Py::TypeError, "object of type '" + class_name(value.class) + "' has no len()"
     end
   end
 
@@ -1294,7 +2145,9 @@ module Py
   end
 
   def self.raise_(exception)
-    raise exception if exception.is_a?(Exception)
+    if exception.is_a?(Class) || exception.is_a?(Exception)
+      raise exception
+    end
     raise Py::Exception, str(exception)
   end
 
@@ -1308,10 +2161,29 @@ module Py
     code >= 65 && code <= 90
   end
 
-  def self.getattr(object, name)
+  def self.getattr(object, name, *default)
+    begin
+      getattr_required(object, name)
+    rescue Py::AttributeError
+      return default[0] unless default.empty?
+      raise
+    end
+  end
+
+  def self.getattr_required(object, name)
+    variable = ("@" + name).to_sym
+    if !object.is_a?(Module) && object.instance_variable_defined?(variable)
+      return object.instance_variable_get(variable)
+    end
     if object.respond_to?(name)
-      object.send(name)
-    elsif object.is_a?(Module)
+      method = object.method(name)
+      return method if method.arity != 0
+      return object.send(name)
+    end
+    if object.respond_to?("__getattr__")
+      return object.send("__getattr__", name)
+    end
+    if object.is_a?(Module)
       variable = ("@" + name).to_sym
       if object.instance_variable_defined?(variable)
         object.instance_variable_get(variable)
@@ -1385,13 +2257,16 @@ module Py
     nil
   end
 
-  def self.next(value)
-    value.next
-  rescue => error
-    if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
-      raise Py::StopIteration, "StopIteration"
+  def self.next(value, *default)
+    begin
+      value.next
+    rescue => error
+      if error.is_a?(Py::StopIteration) || error.class.to_s == "StopIteration"
+        return default[0] unless default.empty?
+        raise Py::StopIteration, "StopIteration"
+      end
+      raise error
     end
-    raise error
   end
 
   def self.iterator(value)
@@ -1474,6 +2349,9 @@ module Py
   end
 
   def self.call_method(object, name, *args)
+    if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
+      return call(object.const_get(name), args)
+    end
     if object.is_a?(String)
       return string_method(object, name, args)
     elsif object.is_a?(Array)
@@ -1744,6 +2622,8 @@ module Py
 
   def self.chr(value)
     value.chr
+  rescue RangeError
+    raise Py::ValueError, "chr() arg not in range(0x110000)"
   end
 
   def self.ord(value)
@@ -1751,19 +2631,25 @@ module Py
   end
 
   def self.hex(value)
-    "0x" + value.to_i.to_s(16)
+    number = value.to_i
+    return "-0x" + (-number).to_s(16) if number < 0
+    "0x" + number.to_s(16)
   end
 
   def self.oct(value)
-    "0o" + value.to_i.to_s(8)
+    number = value.to_i
+    return "-0o" + (-number).to_s(8) if number < 0
+    "0o" + number.to_s(8)
   end
 
   def self.bin(value)
-    "0b" + value.to_i.to_s(2)
+    number = value.to_i
+    return "-0b" + (-number).to_s(2) if number < 0
+    "0b" + number.to_s(2)
   end
 
   def self.callable(value)
-    value.respond_to?(:call)
+    value.is_a?(Class) || value.respond_to?(:call)
   end
 
   def self.isinstance(value, classes)
@@ -1825,11 +2711,13 @@ module Py
 
   def self.min(*args)
     values = args.length == 1 ? to_array(args[0]) : args
+    raise Py::ValueError, "min() arg is an empty sequence" if values.empty?
     values.min
   end
 
   def self.max(*args)
     values = args.length == 1 ? to_array(args[0]) : args
+    raise Py::ValueError, "max() arg is an empty sequence" if values.empty?
     values.max
   end
 

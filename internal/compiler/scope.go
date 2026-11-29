@@ -48,6 +48,10 @@ type scope struct {
 	nonlocalNames map[string]bool
 	// classAttrs collects self.x assignments in a class body.
 	classAttrs map[string]bool
+	// info is the module or entry program symbol table.
+	info *programInfo
+	// aliases maps imported module aliases to module names.
+	aliases map[string]string
 
 	loops []loopInfo
 	lines []bytecode.DebugLine
@@ -64,12 +68,52 @@ func (c *Compiler) newScope(parent *scope, kind scopeKind) *scope {
 		globalNames:   make(map[string]bool),
 		nonlocalNames: make(map[string]bool),
 		classAttrs:    make(map[string]bool),
+		aliases:       make(map[string]string),
 		nlocals:       1,
 		sp:            1,
 		maxsp:         1,
 		yieldSlot:     -1,
 	}
+	if parent != nil {
+		s.info = parent.info
+	}
 	return s
+}
+
+func (s *scope) globalName(name string) string {
+	if s.info != nil && s.info.Prefix != "" {
+		return "$py_" + s.info.Prefix + name
+	}
+	return "$py_" + name
+}
+
+func (s *scope) funcName(name string) string {
+	if s.info != nil && s.info.Prefix != "" {
+		return s.info.Prefix + rubyName(name)
+	}
+	return rubyName(name)
+}
+
+func (s *scope) className(name string) string {
+	if s.info != nil && s.info.Prefix != "" {
+		return s.info.Prefix + name
+	}
+	return name
+}
+
+func (s *scope) aliasTarget(name string) (*programInfo, bool) {
+	for cur := s; cur != nil; cur = cur.parent {
+		if module, ok := cur.aliases[name]; ok {
+			if info := s.c.modules[module]; info != nil {
+				return info, true
+			}
+			return nil, false
+		}
+		if _, isLocal := cur.locals[name]; isLocal {
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 func (s *scope) defineLocal(name string, slot int) error {

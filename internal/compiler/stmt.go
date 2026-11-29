@@ -241,14 +241,14 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 			s.emitMove(slot, value)
 			return
 		}
-		if s.globalNames[t.Id] || s.kind == scopeTop || s.kind == scopeClass || c.info.globals[t.Id] {
-			if s.kind == scopeClass && !c.info.globals[t.Id] {
+		if s.globalNames[t.Id] || s.kind == scopeTop || s.kind == scopeClass || s.info.globals[t.Id] {
+			if s.kind == scopeClass && !s.info.globals[t.Id] {
 				s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Id)))
 				return
 			}
-			s.emit(bytecode.OpSETGV, uint32(value), s.sym(globalName(t.Id)))
+			s.emit(bytecode.OpSETGV, uint32(value), s.sym(s.globalName(t.Id)))
 			if s.kind == scopeTop {
-				c.info.globals[t.Id] = true
+				s.info.globals[t.Id] = true
 			}
 			return
 		}
@@ -259,6 +259,16 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 		}
 		s.emitMove(s.locals[t.Id], value)
 	case *ast.Attribute:
+		if name, ok := t.Value.(*ast.Name); ok {
+			if target, ok := s.aliasTarget(name.Id); ok {
+				if !target.globals[t.Attr] {
+					c.failNode(t, "module %q attribute %q is not assignable", target.Name, t.Attr)
+					return
+				}
+				s.emit(bytecode.OpSETGV, uint32(value), s.sym(target.globalName(t.Attr)))
+				return
+			}
+		}
 		if s.isSelfExpr(t.Value) && s.kind == scopeMethod {
 			s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Attr)))
 			return
@@ -316,7 +326,7 @@ func (c *Compiler) deleteTarget(s *scope, target ast.Expr) {
 			s.emit(bytecode.OpLOADNIL, uint32(slot))
 			return
 		}
-		s.emit(bytecode.OpSETGV, uint32(s.allocNil()), s.sym(globalName(t.Id)))
+		s.emit(bytecode.OpSETGV, uint32(s.allocNil()), s.sym(s.globalName(t.Id)))
 	case *ast.Subscript:
 		obj := s.alloc(1)
 		c.compileExpr(s, t.Value, obj)
@@ -632,21 +642,46 @@ func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label) {
 
 func (c *Compiler) compileImport(s *scope, e *ast.Import) {
 	for _, alias := range e.Names {
-		module := strings.Split(alias.Name, ".")[0]
-		if !isStdlibModule(module) {
-			c.failNode(e, "module %q is not available", alias.Name)
+		parts := strings.Split(alias.Name, ".")
+		module := parts[0]
+		if isStdlibModule(module) {
+			if len(parts) > 1 {
+				c.failNode(e, "dotted standard imports are not implemented yet")
+				return
+			}
+			local := module
+			if alias.AsName != "" {
+				local = alias.AsName
+			}
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, module)
+			dst := s.alloc(1)
+			c.emitPyCall(s, "import_module", []int{nameReg}, dst)
+			c.assignTarget(s, &ast.Name{Base: alias.Base, Id: local}, dst, false)
+			continue
+		}
+		if len(parts) > 1 && alias.AsName == "" {
+			c.failNode(e, "dotted imports require an alias: import %s as name", alias.Name)
 			return
 		}
-		dst := s.alloc(1)
-		c.loadStdlibModule(s, module, dst)
-		name := module
+		if target, ok := c.modules[alias.Name]; ok {
+			_ = target
+			local := alias.Name
+			if alias.AsName != "" {
+				local = alias.AsName
+			}
+			s.aliases[local] = alias.Name
+			continue
+		}
+		local := alias.Name
 		if alias.AsName != "" {
-			name = alias.AsName
-		} else if strings.Contains(alias.Name, ".") {
-			c.failNode(e, "dotted imports are not implemented yet")
-			return
+			local = alias.AsName
 		}
-		s.emit(bytecode.OpSETGV, uint32(dst), s.sym(globalName(name)))
+		nameReg := s.alloc(1)
+		c.compileStringLiteral(s, nameReg, alias.Name)
+		dst := s.alloc(1)
+		c.emitPyCall(s, "import_module", []int{nameReg}, dst)
+		c.assignTarget(s, &ast.Name{Base: alias.Base, Id: local}, dst, false)
 	}
 }
 
@@ -655,13 +690,27 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 		c.failNode(e, "relative imports are not implemented yet")
 		return
 	}
-	module := e.Module
-	if !isStdlibModule(module) {
-		c.failNode(e, "module %q is not available", module)
+	target := c.modules[e.Module]
+	if target == nil {
+		moduleReg := s.alloc(1)
+		c.compileStringLiteral(s, moduleReg, e.Module)
+		for _, alias := range e.Names {
+			if alias.Name == "*" {
+				c.failNode(e, "import * is not implemented yet")
+				return
+			}
+			name := alias.Name
+			if alias.AsName != "" {
+				name = alias.AsName
+			}
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, alias.Name)
+			dst := s.alloc(1)
+			c.emitPyCall(s, "import_from", []int{moduleReg, nameReg}, dst)
+			c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
+		}
 		return
 	}
-	modReg := s.alloc(1)
-	c.loadStdlibModule(s, module, modReg)
 	for _, alias := range e.Names {
 		if alias.Name == "*" {
 			c.failNode(e, "import * is not implemented yet")
@@ -672,18 +721,66 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 			name = alias.AsName
 		}
 		dst := s.alloc(1)
-		if stdlibFunction(module, alias.Name) {
+		switch {
+		case target.funcs[alias.Name]:
+			selfReg := s.alloc(1)
+			s.emit(bytecode.OpLOADSELF, uint32(selfReg))
 			nameReg := s.alloc(1)
-			c.compileStringLiteral(s, nameReg, alias.Name)
-			c.emitPyCall(s, "getmethod", []int{modReg, nameReg}, dst)
-		} else {
-			obj := s.alloc(1)
-			s.emitMove(obj, modReg)
-			nameReg := s.alloc(1)
-			c.compileStringLiteral(s, nameReg, alias.Name)
-			c.emitPyCall(s, "getattr", []int{obj, nameReg}, dst)
+			c.compileStringLiteral(s, nameReg, target.funcName(alias.Name))
+			c.emitPyCall(s, "getmethod", []int{selfReg, nameReg}, dst)
+		case target.classes[alias.Name]:
+			s.emit(bytecode.OpGETCONST, uint32(dst), s.sym(target.className(alias.Name)))
+		case target.globals[alias.Name]:
+			s.emit(bytecode.OpGETGV, uint32(dst), s.sym(target.globalName(alias.Name)))
+		default:
+			c.failNode(e, "module %q has no attribute %q", e.Module, alias.Name)
+			return
 		}
-		s.emit(bytecode.OpSETGV, uint32(dst), s.sym(globalName(name)))
+		c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
+	}
+}
+
+func (c *Compiler) compileModuleAttr(s *scope, target *programInfo, attr string, dst int) {
+	switch {
+	case target.funcs[attr]:
+		selfReg := s.alloc(1)
+		s.emit(bytecode.OpLOADSELF, uint32(selfReg))
+		nameReg := s.alloc(1)
+		c.compileStringLiteral(s, nameReg, target.funcName(attr))
+		c.emitPyCall(s, "getmethod", []int{selfReg, nameReg}, dst)
+	case target.classes[attr]:
+		s.emit(bytecode.OpGETCONST, uint32(dst), s.sym(target.className(attr)))
+	case target.globals[attr]:
+		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(target.globalName(attr)))
+	default:
+		c.failNode(nil, "module %q has no attribute %q", target.Name, attr)
+	}
+}
+
+func (c *Compiler) compileModuleCall(s *scope, target *programInfo, attr string, args []ast.Expr, dst int) {
+	switch {
+	case target.funcs[attr]:
+		base := s.alloc(1 + len(args))
+		for i, arg := range args {
+			c.compileExpr(s, arg, base+1+i)
+		}
+		s.emit(bytecode.OpSSEND, uint32(base), s.sym(target.funcName(attr)), uint32(len(args)))
+		s.emitMove(dst, base)
+	case target.classes[attr]:
+		base := s.alloc(1 + len(args))
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym(target.className(attr)))
+		for i, arg := range args {
+			c.compileExpr(s, arg, base+1+i)
+		}
+		s.emit(bytecode.OpSEND, uint32(base), s.sym("new"), uint32(len(args)))
+		s.emitMove(dst, base)
+	case target.globals[attr]:
+		fn := s.alloc(1)
+		s.emit(bytecode.OpGETGV, uint32(fn), s.sym(target.globalName(attr)))
+		arr := c.buildArgsArray(s, args)
+		c.emitPyCall(s, "call", []int{fn, arr}, dst)
+	default:
+		c.failNode(nil, "module %q has no attribute %q", target.Name, attr)
 	}
 }
 
@@ -694,7 +791,9 @@ func (c *Compiler) loadStdlibModule(s *scope, name string, dst int) {
 
 func isStdlibModule(name string) bool {
 	switch name {
-	case "math", "sys":
+	case "math", "sys", "gc", "micropython", "types", "errno",
+		"ubinascii", "binascii", "io", "collections", "array", "struct",
+		"time", "builtins", "unittest":
 		return true
 	}
 	return false

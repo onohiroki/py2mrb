@@ -150,15 +150,19 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		return
 	}
 	if s.globalNames[name] {
-		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(globalName(name)))
+		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
 		return
 	}
-	if c.info.classes[name] {
-		s.emit(bytecode.OpGETCONST, uint32(dst), s.sym(name))
+	if s.info.classes[name] {
+		s.emit(bytecode.OpGETCONST, uint32(dst), s.sym(s.className(name)))
 		return
 	}
 	if slot, level, ok := s.resolveUpvarAny(name); ok {
 		s.emit(bytecode.OpGETUPVAR, uint32(dst), uint32(slot), uint32(level))
+		return
+	}
+	if _, ok := s.aliasTarget(name); ok {
+		c.failNode(nil, "module %q cannot be used as a value", name)
 		return
 	}
 	if exceptionNames[name] {
@@ -166,19 +170,19 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		s.emit(bytecode.OpGETMCNST, uint32(dst), s.sym(name))
 		return
 	}
-	if s.kind == scopeTop || c.info.globals[name] {
-		if s.kind == scopeTop && !c.info.globals[name] && c.isBuiltin(name) {
+	if s.kind == scopeTop || s.info.globals[name] {
+		if s.kind == scopeTop && !s.info.globals[name] && c.isBuiltin(name) {
 			c.compileBuiltinValue(s, name, dst)
 			return
 		}
-		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(globalName(name)))
+		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
 		return
 	}
 	if c.isBuiltin(name) {
 		c.compileBuiltinValue(s, name, dst)
 		return
 	}
-	s.emit(bytecode.OpGETGV, uint32(dst), s.sym(globalName(name)))
+	s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
 }
 
 func builtinMethod(name string) string {
@@ -314,12 +318,12 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 	if hasKeywords || hasStarred {
 		if name, ok := e.Func.(*ast.Name); ok {
 			_, isLocal := s.locals[name.Id]
-			if !isLocal && !c.info.globals[name.Id] && c.isBuiltin(name.Id) {
+			if !isLocal && !s.info.globals[name.Id] && c.isBuiltin(name.Id) {
 				c.compileBuiltinKwCall(s, name.Id, e.Args, e.Keywords, dst)
 				return
 			}
 			if !isLocal && !hasStarred {
-				if sig := c.info.sigs[name.Id]; sig != nil && sig.simple {
+				if sig := s.info.sigs[name.Id]; sig != nil && sig.simple {
 					c.compileUserKwCall(s, name.Id, sig, e.Args, e.Keywords, dst)
 					return
 				}
@@ -335,11 +339,11 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 			switch fn := e.Func.(type) {
 			case *ast.Name:
 				_, isLocal := s.locals[fn.Id]
-				if !isLocal && c.info.funcs[fn.Id] {
+				if !isLocal && s.info.funcs[fn.Id] {
 					arr := c.buildArgsArray(s, e.Args)
 					base := s.alloc(2)
 					s.emitMove(base+1, arr)
-					s.emit(bytecode.OpSSEND, uint32(base), s.sym(rubyName(fn.Id)), 15)
+					s.emit(bytecode.OpSSEND, uint32(base), s.sym(s.funcName(fn.Id)), 15)
 					s.emitMove(dst, base)
 					return
 				}
@@ -439,7 +443,7 @@ func (c *Compiler) compileUserKwCall(s *scope, name string, sig *funcSig, args [
 	for i, value := range values {
 		c.compileExpr(s, value, base+1+i)
 	}
-	s.emit(bytecode.OpSSEND, uint32(base), s.sym(rubyName(name)), uint32(total))
+	s.emit(bytecode.OpSSEND, uint32(base), s.sym(s.funcName(name)), uint32(total))
 	s.emitMove(dst, base)
 }
 
@@ -526,14 +530,18 @@ func (c *Compiler) compileSuperInit(s *scope, args []ast.Expr, dst int) {
 
 func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst int) {
 	name := fn.Id
+	if _, ok := s.aliasTarget(name); ok {
+		c.failNode(fn, "module %q is not callable", name)
+		return
+	}
 	if _, isLocal := s.locals[name]; !isLocal && unavailableNames[name] {
 		c.failNode(fn, "%s is not available in the macro-language profile", name)
 		return
 	}
 	if _, isLocal := s.locals[name]; !isLocal {
-		if c.info.classes[name] {
+		if s.info.classes[name] {
 			base := s.alloc(1 + len(args))
-			s.emit(bytecode.OpGETCONST, uint32(base), s.sym(name))
+			s.emit(bytecode.OpGETCONST, uint32(base), s.sym(s.className(name)))
 			for i, arg := range args {
 				c.compileExpr(s, arg, base+1+i)
 			}
@@ -541,7 +549,7 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			s.emitMove(dst, base)
 			return
 		}
-		if exceptionNames[name] && !c.info.globals[name] {
+		if exceptionNames[name] && !s.info.globals[name] {
 			base := s.alloc(1 + len(args))
 			c.loadPyModule(s, base)
 			s.emit(bytecode.OpGETMCNST, uint32(base), s.sym(name))
@@ -552,16 +560,16 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			s.emitMove(dst, base)
 			return
 		}
-		if c.info.funcs[name] && !s.globalNames[name] {
+		if s.info.funcs[name] && !s.globalNames[name] {
 			base := s.alloc(1 + len(args))
 			for i, arg := range args {
 				c.compileExpr(s, arg, base+1+i)
 			}
-			s.emit(bytecode.OpSSEND, uint32(base), s.sym(rubyName(name)), uint32(len(args)))
+			s.emit(bytecode.OpSSEND, uint32(base), s.sym(s.funcName(name)), uint32(len(args)))
 			s.emitMove(dst, base)
 			return
 		}
-		if !c.info.globals[name] && c.isBuiltin(name) {
+		if !s.info.globals[name] && c.isBuiltin(name) {
 			base := s.alloc(1 + len(args))
 			c.loadPyModule(s, base)
 			for i, arg := range args {
@@ -576,8 +584,11 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 }
 
 func (c *Compiler) compileMethodCall(s *scope, fn *ast.Attribute, args []ast.Expr, dst int) {
-	if s.isSelfExpr(fn.Value) {
-		// self.attr(...) resolves through the instance as usual.
+	if name, ok := fn.Value.(*ast.Name); ok {
+		if target, ok := s.aliasTarget(name.Id); ok {
+			c.compileModuleCall(s, target, fn.Attr, args, dst)
+			return
+		}
 	}
 	receiver := s.alloc(1)
 	c.compileExpr(s, fn.Value, receiver)
@@ -615,6 +626,12 @@ func (c *Compiler) compileDynamicCall(s *scope, callee ast.Expr, args []ast.Expr
 }
 
 func (c *Compiler) compileAttribute(s *scope, e *ast.Attribute, dst int) {
+	if name, ok := e.Value.(*ast.Name); ok {
+		if target, ok := s.aliasTarget(name.Id); ok {
+			c.compileModuleAttr(s, target, e.Attr, dst)
+			return
+		}
+	}
 	obj := s.alloc(1)
 	c.compileExpr(s, e.Value, obj)
 	nameReg := s.alloc(1)

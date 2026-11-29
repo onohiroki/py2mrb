@@ -158,13 +158,12 @@ go-mrbvm                      mruby 4.0.0
 | パターンマッチ | `match`/`case` のリテラル、シングルトン、キャプチャ、シーケンス／マッピング、キーワードクラスパターン、`|`、ガード |
 | ジェネレータ | `yield`/`yield from` を使うジェネレータ関数。ジェネレータ式は先行評価のイテレータ |
 | 反復 | シーケンスの `for`、`range`、`enumerate`、`zip`、`map`、`filter`、`reversed` |
-| モジュール | プロジェクト内 import は未対応。`math` と `sys`（`argv`、`exit`）は利用可能 |
+| モジュール | プロジェクト内モジュールの `import`/`from ... import`（パッケージ・別名対応）、`math`、`sys`、および実行時シム（`gc`、`io`、`array`、`collections`、`time`、`errno`、`ubinascii` など） |
 | 組み込み関数 | [docs/semantics.md](docs/semantics.md) に列挙するサブセット |
 
 未対応: ジェネレータの `send`/`throw`/`close`、`**kwargs`・キーワード専用引数、
-match の残余・位置クラスパターン、多重継承と C3 MRO、プロジェクト内
-モジュール import、`bytes`/`bytearray`、async、スレッド、標準ライブラリの
-大部分。
+match の残余・位置クラスパターン、多重継承と C3 MRO、相対 import、
+`import *`、`bytes`/`bytearray`、async、スレッド、標準ライブラリの大部分。
 
 既知の差異: CPython の 17 桁の最短浮動小数点表記（VM の短い表記を使う）、
 イテレータオブジェクト（`reversed`、`map`、`filter`、`enumerate`、`zip`）の

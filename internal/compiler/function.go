@@ -21,7 +21,16 @@ func functionParams(args *ast.Arguments) (params []*ast.Arg, defaults []ast.Expr
 
 func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inClass bool) {
 	decorator := ""
-	if len(def.DecoratorList) > 0 {
+	ignored := len(def.DecoratorList) > 0
+	for _, item := range def.DecoratorList {
+		if !isIgnoredDecorator(item) {
+			ignored = false
+			break
+		}
+	}
+	if ignored {
+		decorator = "ignored"
+	} else if len(def.DecoratorList) > 0 {
 		if !inClass || len(def.DecoratorList) != 1 {
 			c.failNode(def, "decorators are not implemented yet")
 			return
@@ -58,11 +67,19 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 		parent.emit(bytecode.OpSDEF, uint32(base), parent.sym(rubyName(def.Name)), uint32(index))
 		return
 	}
-	parent.emit(bytecode.OpTDEF, uint32(base), parent.sym(rubyName(def.Name)), uint32(index))
+	funcSym := rubyName(def.Name)
 	if !inClass {
-		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(globalName(def.Name)))
-		c.info.globals[def.Name] = true
-		c.info.funcs[def.Name] = true
+		funcSym = parent.funcName(def.Name)
+	}
+	parent.emit(bytecode.OpTDEF, uint32(base), parent.sym(funcSym), uint32(index))
+	if !inClass {
+		methodReg := parent.alloc(2)
+		parent.emit(bytecode.OpLOADSELF, uint32(methodReg))
+		parent.emit(bytecode.OpLOADSYM, uint32(methodReg+1), parent.sym(funcSym))
+		parent.emit(bytecode.OpSEND, uint32(methodReg), parent.sym("method"), 1)
+		parent.emit(bytecode.OpSETGV, uint32(methodReg), parent.sym(parent.globalName(def.Name)))
+		parent.info.globals[def.Name] = true
+		parent.info.funcs[def.Name] = true
 	}
 }
 
@@ -480,7 +497,7 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	} else {
 		parent.emit(bytecode.OpLOADNIL, uint32(base+1))
 	}
-	parent.emit(bytecode.OpCLASS, uint32(base), parent.sym(def.Name))
+	parent.emit(bytecode.OpCLASS, uint32(base), parent.sym(parent.className(def.Name)))
 
 	child := c.compileClassBody(parent, def)
 	if child == nil {
@@ -491,9 +508,9 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	if parent.kind == scopeMethod {
 		c.assignTarget(parent, &ast.Name{Base: def.Base, Id: def.Name}, base, false)
 	} else {
-		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(globalName(def.Name)))
-		c.info.globals[def.Name] = true
-		c.info.classes[def.Name] = true
+		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(parent.globalName(def.Name)))
+		parent.info.globals[def.Name] = true
+		parent.info.classes[def.Name] = true
 	}
 }
 
@@ -564,6 +581,18 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 		return nil
 	}
 	return s.irep
+}
+
+func isIgnoredDecorator(e ast.Expr) bool {
+	attr, ok := e.(*ast.Attribute)
+	if !ok {
+		return false
+	}
+	name, ok := attr.Value.(*ast.Name)
+	if !ok || name.Id != "micropython" {
+		return false
+	}
+	return attr.Attr == "native" || attr.Attr == "viper"
 }
 
 func firstParamName(fn *ast.FunctionDef) string {

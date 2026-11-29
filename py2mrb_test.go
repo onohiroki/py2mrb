@@ -2,6 +2,8 @@ package py2mrb
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -32,5 +34,39 @@ func TestCheck(t *testing.T) {
 	}
 	if err := Check("bad.py", []byte("def f(:\n")); err == nil {
 		t.Error("Check invalid: got nil, want error")
+	}
+}
+
+func TestCompileProjectImport(t *testing.T) {
+	dir := t.TempDir()
+	helper := filepath.Join(dir, "helper.py")
+	if err := os.WriteFile(helper, []byte("def add(a, b):\n    return a + b\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "main.py")
+	src := []byte("from helper import add\nprint(add(1, 2))\n")
+	if err := os.WriteFile(main, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	irep, err := Compile(context.Background(), src, Options{FilePath: main})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if irep == nil || len(irep.Code) == 0 {
+		t.Fatal("empty irep")
+	}
+}
+
+func TestCompileUnknownImportFallsBack(t *testing.T) {
+	dir := t.TempDir()
+	main := filepath.Join(dir, "main.py")
+	src := []byte("import missing\n")
+	if err := os.WriteFile(main, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Unknown imports are resolved at run time so feature checks can catch
+	// ImportError. Compilation therefore succeeds.
+	if _, err := Compile(context.Background(), src, Options{FilePath: main}); err != nil {
+		t.Fatalf("Compile: %v", err)
 	}
 }
