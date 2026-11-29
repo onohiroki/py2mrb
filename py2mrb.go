@@ -7,17 +7,17 @@
 // the RITE model and instruction codec shared by go-mrbc and go-mrbvm through
 // github.com/onohiroki/go-mrbc/bytecode.
 //
-// The code generator is not implemented yet. Compile parses its input and
-// then returns ErrNotImplemented; Check reports syntax errors now. The design
-// is described in docs/architecture.md and docs/semantics.md.
+// The compiler lowers the parsed AST to mruby bytecode through an internal
+// code generator. The supported subset and its milestones are described in
+// docs/semantics.md and docs/roadmap.md.
 package py2mrb
 
 import (
 	"context"
-	"errors"
 
 	"github.com/onohiroki/go-mrbc/bytecode"
 	"github.com/onohiroki/py2mrb/frontend"
+	"github.com/onohiroki/py2mrb/internal/compiler"
 )
 
 const (
@@ -31,9 +31,6 @@ const (
 	// Grammar describes the Python grammar accepted by the frontend.
 	Grammar = "Python 3.13"
 )
-
-// ErrNotImplemented reports that the compiler pipeline has not been built yet.
-var ErrNotImplemented = errors.New("py2mrb: compiler is not implemented yet")
 
 // Options controls compilation.
 type Options struct {
@@ -57,14 +54,14 @@ func Check(filename string, src []byte) error {
 //
 // The returned irep can be serialized with bytecode.DumpBinary or passed
 // directly to go-mrbvm. Compilation errors carry file, line, and column
-// information. The code generator is not implemented yet: a syntactically
-// valid input returns ErrNotImplemented.
+// information.
 func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if _, err := frontend.Parse(opts.FilePath, src); err != nil {
+	mod, err := frontend.Parse(opts.FilePath, src)
+	if err != nil {
 		return nil, err
 	}
-	return nil, ErrNotImplemented
+	return compiler.Compile(ctx, mod, opts.FilePath, src, compiler.Options{DebugInfo: opts.DebugInfo})
 }

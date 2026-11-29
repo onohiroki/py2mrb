@@ -19,8 +19,8 @@ The compiler never embeds CPython. CPython is a test oracle only.
 | CPython parse corpus | every parseable file in CPython 3.13 `Lib/test` parses | `frontend/cpython_test.go` |
 | CPython syntax corpus | invalid snippets are rejected at CPython's position | planned, M2 |
 | Golden | printed IR, disassembly | `testdata/{ir,asm}` |
-| Corpus | expected stdout/exit status for programs | `testdata/programs` |
-| Differential | py2mrb + go-mrbvm vs CPython | `cmd/pycompat` |
+| Corpus | expected stdout/exit status for programs | `testdata/programs`, `scripts/run-corpus.sh` |
+| Differential | py2mrb + go-mrbvm vs CPython | `cmd/pycompat` (planned; the corpus script currently validates stored stdout) |
 | Reference | the same `.mrb` on mruby 4.0.0 | `cmd/pycompat -reference` |
 | Runtime | `Py` helpers match Python semantics | `runtime/pylib/test` |
 | Robustness | malformed input never panics | fuzz tests |
@@ -205,6 +205,22 @@ Rules:
   `LC_ALL=C.UTF-8`, and a fixed working directory. Do not depend on wall-clock
   time, PID, or random state unless the case supplies a seed and documents it.
 - A case may include a `README.md` explaining the Python behavior it pins.
+
+## Execution corpus
+
+`testdata/programs/core` contains eight programs covering control flow,
+functions, data structures, classes, exceptions, `with`, and decorators. Build
+`pylib.mrb`, then run:
+
+```sh
+GOMRBC=/path/to/gomrbc make pylib
+RBENV_VERSION=mruby-4.0.0 \
+GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
+```
+
+`scripts/run-corpus.sh` compiles each case, runs it under `go-mrbvm` and
+optionally mruby 4.0.0, and compares stdout byte for byte with the stored
+`stdout.txt` generated from CPython. The current corpus passes on both VMs.
 
 ## Differential harness (`cmd/pycompat`)
 

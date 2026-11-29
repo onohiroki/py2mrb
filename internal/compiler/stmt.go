@@ -1,0 +1,591 @@
+package compiler
+
+import (
+	"strings"
+
+	"github.com/ludo-technologies/grove/python/ast"
+	"github.com/onohiroki/go-mrbc/bytecode"
+)
+
+func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
+	if c.err != nil || stmt == nil {
+		return
+	}
+	s.markLine(stmt.Pos())
+	sp0 := s.sp
+	defer func() { s.sp = sp0 }()
+
+	switch st := stmt.(type) {
+	case *ast.ExprStmt:
+		if _, ok := st.Value.(*ast.Constant); ok {
+			return
+		}
+		dst := s.alloc(1)
+		c.compileExpr(s, st.Value, dst)
+	case *ast.Assign:
+		value := s.alloc(1)
+		c.compileExpr(s, st.Value, value)
+		for _, target := range st.Targets {
+			c.assignTarget(s, target, value, false)
+		}
+	case *ast.AnnAssign:
+		if st.Value != nil {
+			value := s.alloc(1)
+			c.compileExpr(s, st.Value, value)
+			c.assignTarget(s, st.Target, value, false)
+		}
+	case *ast.AugAssign:
+		c.compileAugAssign(s, st)
+	case *ast.If:
+		c.compileIf(s, st)
+	case *ast.While:
+		c.compileWhile(s, st)
+	case *ast.For:
+		c.compileFor(s, st)
+	case *ast.Break:
+		if len(s.loops) == 0 {
+			c.failNode(st, "break outside loop")
+			return
+		}
+		s.asm.jmp(s.loops[len(s.loops)-1].breakTarget)
+	case *ast.Continue:
+		if len(s.loops) == 0 {
+			c.failNode(st, "continue outside loop")
+			return
+		}
+		s.asm.jmp(s.loops[len(s.loops)-1].continueTarget)
+	case *ast.Pass:
+	case *ast.Return:
+		if s.kind != scopeMethod {
+			c.failNode(st, "return outside function")
+			return
+		}
+		dst := s.alloc(1)
+		if st.Value != nil {
+			c.compileExpr(s, st.Value, dst)
+		} else {
+			s.emit(bytecode.OpLOADNIL, uint32(dst))
+		}
+		s.emit(bytecode.OpRETURN, uint32(dst))
+	case *ast.FunctionDef:
+		c.compileFunctionDef(s, st, false)
+	case *ast.ClassDef:
+		c.compileClassDef(s, st)
+	case *ast.Global:
+		// Binding decisions were made during local collection.
+	case *ast.Nonlocal:
+		// Binding decisions were made during local collection.
+	case *ast.Delete:
+		for _, target := range st.Targets {
+			c.deleteTarget(s, target)
+		}
+	case *ast.Assert:
+		c.compileAssert(s, st)
+	case *ast.Raise:
+		c.compileRaise(s, st)
+	case *ast.Import:
+		c.compileImport(s, st)
+	case *ast.ImportFrom:
+		c.compileImportFrom(s, st)
+	case *ast.Try:
+		c.compileTry(s, st)
+	case *ast.TryStar:
+		c.failNode(st, "except* is not implemented yet")
+	case *ast.With:
+		c.compileWith(s, st, 0)
+	case *ast.Match:
+		c.failNode(st, "match is not implemented yet")
+	case *ast.AsyncFunctionDef, *ast.AsyncFor, *ast.AsyncWith:
+		c.failNode(st, "async is not supported")
+	case *ast.TypeAlias:
+		c.failNode(st, "type alias is not implemented yet")
+	default:
+		c.failNode(st, "unsupported statement %T", stmt)
+	}
+}
+
+func (c *Compiler) compileIf(s *scope, e *ast.If) {
+	test := s.alloc(1)
+	c.compileExpr(s, e.Test, test)
+	truth := s.alloc(1)
+	c.emitTruthy(s, test, truth)
+	elseLabel := s.asm.newLabel()
+	endLabel := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPNOT, truth, elseLabel)
+	for _, stmt := range e.Body {
+		c.compileStmt(s, stmt)
+	}
+	s.asm.jmp(endLabel)
+	s.asm.bind(elseLabel)
+	for _, stmt := range e.OrElse {
+		c.compileStmt(s, stmt)
+	}
+	s.asm.bind(endLabel)
+}
+
+func (c *Compiler) compileWhile(s *scope, e *ast.While) {
+	start := s.asm.newLabel()
+	loopEnd := s.asm.newLabel()
+	after := s.asm.newLabel()
+	s.asm.bind(start)
+	test := s.alloc(1)
+	c.compileExpr(s, e.Test, test)
+	truth := s.alloc(1)
+	c.emitTruthy(s, test, truth)
+	s.asm.jmpIf(bytecode.OpJMPNOT, truth, loopEnd)
+	breakTarget := after
+	if len(e.OrElse) == 0 {
+		breakTarget = loopEnd
+	}
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start})
+	for _, stmt := range e.Body {
+		c.compileStmt(s, stmt)
+	}
+	s.loops = s.loops[:len(s.loops)-1]
+	s.asm.jmp(start)
+	s.asm.bind(loopEnd)
+	if len(e.OrElse) > 0 {
+		for _, stmt := range e.OrElse {
+			c.compileStmt(s, stmt)
+		}
+		s.asm.bind(after)
+	}
+}
+
+func (c *Compiler) compileFor(s *scope, e *ast.For) {
+	seq := s.alloc(1)
+	c.compileExpr(s, e.Iter, seq)
+	c.emitPyCall(s, "seq", []int{seq}, seq)
+
+	idx := s.alloc(1)
+	s.emit(bytecode.OpLOADI_0, uint32(idx))
+	n := s.alloc(1)
+	cond := s.alloc(1)
+	item := s.alloc(1)
+	one := s.alloc(1)
+	s.emit(bytecode.OpLOADI_1, uint32(one))
+
+	start := s.asm.newLabel()
+	continueLabel := s.asm.newLabel()
+	loopEnd := s.asm.newLabel()
+	after := s.asm.newLabel()
+	s.asm.bind(start)
+	c.emitPyCall(s, "len", []int{seq}, n)
+	c.emitPyCall(s, "lt", []int{idx, n}, cond)
+	s.asm.jmpIf(bytecode.OpJMPNOT, cond, loopEnd)
+
+	c.emitPyCall(s, "getitem", []int{seq, idx}, item)
+	c.assignTarget(s, e.Target, item, false)
+
+	breakTarget := after
+	if len(e.OrElse) == 0 {
+		breakTarget = loopEnd
+	}
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: continueLabel})
+	for _, stmt := range e.Body {
+		c.compileStmt(s, stmt)
+	}
+	s.loops = s.loops[:len(s.loops)-1]
+
+	s.asm.bind(continueLabel)
+	c.emitPyCall(s, "add", []int{idx, one}, idx)
+	s.asm.jmp(start)
+	s.asm.bind(loopEnd)
+	if len(e.OrElse) > 0 {
+		for _, stmt := range e.OrElse {
+			c.compileStmt(s, stmt)
+		}
+		s.asm.bind(after)
+	}
+}
+
+func (c *Compiler) compileAugAssign(s *scope, e *ast.AugAssign) {
+	method := pyBinMethod(e.Op)
+	if method == "" {
+		c.failNode(e, "unsupported augmented operator %s", e.Op)
+		return
+	}
+	if name, ok := e.Target.(*ast.Name); ok {
+		current := s.alloc(1)
+		c.compileName(s, name.Id, current)
+		value := s.alloc(1)
+		c.compileExpr(s, e.Value, value)
+		result := s.alloc(1)
+		c.emitPyCall(s, method, []int{current, value}, result)
+		c.assignTarget(s, e.Target, result, false)
+		return
+	}
+	// Attribute and subscript targets are evaluated again for the store. This
+	// is correct for side-effect-free receivers and documented otherwise.
+	current := s.alloc(1)
+	c.compileExpr(s, e.Target, current)
+	value := s.alloc(1)
+	c.compileExpr(s, e.Value, value)
+	result := s.alloc(1)
+	c.emitPyCall(s, method, []int{current, value}, result)
+	c.assignTarget(s, e.Target, result, false)
+}
+
+func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bool) {
+	switch t := target.(type) {
+	case *ast.Name:
+		if s.nonlocalNames[t.Id] {
+			if slot, level, ok := s.resolveUpvarAny(t.Id); ok {
+				s.emit(bytecode.OpSETUPVAR, uint32(value), uint32(slot), uint32(level))
+				return
+			}
+			c.failNode(t, "cannot resolve nonlocal %q", t.Id)
+			return
+		}
+		if slot, ok := s.locals[t.Id]; ok {
+			s.emitMove(slot, value)
+			return
+		}
+		if s.globalNames[t.Id] || s.kind == scopeTop || s.kind == scopeClass || c.info.globals[t.Id] {
+			if s.kind == scopeClass && !c.info.globals[t.Id] {
+				s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Id)))
+				return
+			}
+			s.emit(bytecode.OpSETGV, uint32(value), s.sym(globalName(t.Id)))
+			if s.kind == scopeTop {
+				c.info.globals[t.Id] = true
+			}
+			return
+		}
+		// A new local introduced by a nested binding form.
+		if err := s.defineLocal(t.Id, s.sp); err != nil {
+			c.failNode(t, "%v", err)
+			return
+		}
+		s.emitMove(s.locals[t.Id], value)
+	case *ast.Attribute:
+		if s.isSelfExpr(t.Value) && s.kind == scopeMethod {
+			s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Attr)))
+			return
+		}
+		obj := s.alloc(1)
+		c.compileExpr(s, t.Value, obj)
+		name := s.alloc(1)
+		c.compileStringLiteral(s, name, rubyName(t.Attr))
+		c.emitPyCall(s, "setattr", []int{obj, name, value}, value)
+	case *ast.Subscript:
+		obj := s.alloc(1)
+		c.compileExpr(s, t.Value, obj)
+		var index int
+		if slice, ok := t.Slice.(*ast.Slice); ok {
+			index = s.alloc(1)
+			c.compileSlice(s, slice, index)
+		} else {
+			index = s.alloc(1)
+			c.compileExpr(s, t.Slice, index)
+		}
+		c.emitPyCall(s, "setitem", []int{obj, index, value}, value)
+	case *ast.Tuple:
+		c.assignSequence(s, t.Elts, value)
+	case *ast.List:
+		c.assignSequence(s, t.Elts, value)
+	case *ast.Starred:
+		c.failNode(t, "starred assignment is not implemented yet")
+	default:
+		c.failNode(t, "unsupported assignment target %T", target)
+	}
+}
+
+func (c *Compiler) assignSequence(s *scope, targets []ast.Expr, value int) {
+	for i, target := range targets {
+		if _, ok := target.(*ast.Starred); ok {
+			c.failNode(target, "starred assignment is not implemented yet")
+			return
+		}
+		item := s.alloc(1)
+		c.emitPyCall(s, "getitem", []int{value, c.intReg(s, int64(i))}, item)
+		c.assignTarget(s, target, item, false)
+	}
+}
+
+func (c *Compiler) intReg(s *scope, value int64) int {
+	reg := s.alloc(1)
+	c.compileInteger(s, reg, value)
+	return reg
+}
+
+func (c *Compiler) deleteTarget(s *scope, target ast.Expr) {
+	switch t := target.(type) {
+	case *ast.Name:
+		if slot, ok := s.locals[t.Id]; ok {
+			s.emit(bytecode.OpLOADNIL, uint32(slot))
+			return
+		}
+		s.emit(bytecode.OpSETGV, uint32(s.allocNil()), s.sym(globalName(t.Id)))
+	case *ast.Subscript:
+		obj := s.alloc(1)
+		c.compileExpr(s, t.Value, obj)
+		index := s.alloc(1)
+		if slice, ok := t.Slice.(*ast.Slice); ok {
+			c.compileSlice(s, slice, index)
+		} else {
+			c.compileExpr(s, t.Slice, index)
+		}
+		dst := s.alloc(1)
+		c.emitPyCall(s, "delitem", []int{obj, index}, dst)
+	case *ast.Attribute:
+		obj := s.alloc(1)
+		c.compileExpr(s, t.Value, obj)
+		name := s.alloc(1)
+		c.compileStringLiteral(s, name, rubyName(t.Attr))
+		dst := s.alloc(1)
+		c.emitPyCall(s, "delattr", []int{obj, name}, dst)
+	default:
+		c.failNode(t, "unsupported del target %T", target)
+	}
+}
+
+func (s *scope) allocNil() int {
+	reg := s.alloc(1)
+	s.emit(bytecode.OpLOADNIL, uint32(reg))
+	return reg
+}
+
+func (c *Compiler) compileAssert(s *scope, e *ast.Assert) {
+	test := s.alloc(1)
+	c.compileExpr(s, e.Test, test)
+	truth := s.alloc(1)
+	c.emitTruthy(s, test, truth)
+	ok := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPIF, truth, ok)
+	dst := s.alloc(1)
+	if e.Msg != nil {
+		c.compileExpr(s, e.Msg, dst)
+	} else {
+		s.emit(bytecode.OpLOADNIL, uint32(dst))
+	}
+	c.emitPyCall(s, "assertion", []int{dst}, dst)
+	s.asm.bind(ok)
+}
+
+func (c *Compiler) compileWith(s *scope, e *ast.With, index int) {
+	if index >= len(e.Items) {
+		for _, stmt := range e.Body {
+			c.compileStmt(s, stmt)
+		}
+		return
+	}
+	item := e.Items[index]
+	manager := s.alloc(1)
+	c.compileExpr(s, item.ContextExpr, manager)
+	entered := s.alloc(1)
+	c.emitPyCall(s, "enter", []int{manager}, entered)
+	if item.OptionalVars != nil {
+		c.assignTarget(s, item.OptionalVars, entered, false)
+	}
+
+	begin := s.asm.newLabel()
+	after := s.asm.newLabel()
+	done := s.asm.newLabel()
+	s.asm.bind(begin)
+	s.asm.addCatch(bytecode.CatchEnsure, begin, after, after)
+	c.compileWith(s, e, index+1)
+	s.asm.bind(after)
+	exc := s.alloc(1)
+	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	suppressed := s.alloc(1)
+	c.emitPyCall(s, "exit", []int{manager, exc}, suppressed)
+	s.asm.jmpIf(bytecode.OpJMPIF, suppressed, done)
+	s.emit(bytecode.OpRAISEIF, uint32(exc))
+	s.asm.bind(done)
+}
+
+func (c *Compiler) compileRaise(s *scope, e *ast.Raise) {
+	if e.Exc == nil {
+		dst := s.alloc(1)
+		c.emitPyCall(s, "reraise", nil, dst)
+		return
+	}
+	exc := s.alloc(1)
+	c.compileExpr(s, e.Exc, exc)
+	dst := s.alloc(1)
+	c.emitPyCall(s, "raise_", []int{exc}, dst)
+}
+
+func (c *Compiler) compileTry(s *scope, e *ast.Try) {
+	hasHandlers := len(e.Handlers) > 0
+	hasFinally := len(e.FinalBody) > 0
+	if !hasHandlers && !hasFinally {
+		for _, stmt := range e.Body {
+			c.compileStmt(s, stmt)
+		}
+		return
+	}
+
+	beginLabel := s.asm.newLabel()
+	after := s.asm.newLabel()
+	s.emit(bytecode.OpNOP)
+	s.asm.bind(beginLabel)
+
+	var rescueEnd, rescueTarget label
+	if hasFinally {
+		s.asm.addCatch(bytecode.CatchEnsure, beginLabel, after, after)
+	}
+	if hasHandlers {
+		rescueEnd = s.asm.newLabel()
+		rescueTarget = s.asm.newLabel()
+		s.asm.addCatch(bytecode.CatchRescue, beginLabel, rescueEnd, rescueTarget)
+	}
+
+	for _, stmt := range e.Body {
+		c.compileStmt(s, stmt)
+	}
+
+	if hasHandlers {
+		s.asm.bind(rescueEnd)
+		if len(e.OrElse) > 0 {
+			for _, stmt := range e.OrElse {
+				c.compileStmt(s, stmt)
+			}
+		}
+		s.asm.jmp(after)
+		s.asm.bind(rescueTarget)
+		c.compileHandlers(s, e, after)
+	}
+
+	if hasFinally {
+		s.asm.bind(after)
+		exc := s.alloc(1)
+		s.emit(bytecode.OpEXCEPT, uint32(exc))
+		sp := s.sp
+		for _, stmt := range e.FinalBody {
+			c.compileStmt(s, stmt)
+		}
+		s.sp = sp
+		s.emit(bytecode.OpRAISEIF, uint32(exc))
+	} else {
+		s.asm.bind(after)
+	}
+}
+
+func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label) {
+	exc := s.alloc(1)
+	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	sp0 := s.sp
+	for _, handler := range e.Handlers {
+		bodyLabel := s.asm.newLabel()
+		nextLabel := s.asm.newLabel()
+		if handler.Type == nil {
+			s.asm.jmp(bodyLabel)
+		} else if tuple, ok := handler.Type.(*ast.Tuple); ok {
+			for _, item := range tuple.Elts {
+				classReg := s.alloc(1)
+				c.compileExpr(s, item, classReg)
+				s.emit(bytecode.OpRESCUE, uint32(exc), uint32(classReg))
+				s.asm.jmpIf(bytecode.OpJMPIF, classReg, bodyLabel)
+			}
+			s.asm.jmp(nextLabel)
+		} else {
+			classReg := s.alloc(1)
+			c.compileExpr(s, handler.Type, classReg)
+			s.emit(bytecode.OpRESCUE, uint32(exc), uint32(classReg))
+			s.asm.jmpIf(bytecode.OpJMPIF, classReg, bodyLabel)
+			s.asm.jmp(nextLabel)
+		}
+
+		s.asm.bind(bodyLabel)
+		if handler.Name != "" {
+			c.assignTarget(s, &ast.Name{Base: handler.Base, Id: handler.Name}, exc, false)
+		}
+		for _, stmt := range handler.Body {
+			c.compileStmt(s, stmt)
+		}
+		s.asm.jmp(after)
+		s.asm.bind(nextLabel)
+		s.sp = sp0
+	}
+	s.emit(bytecode.OpRAISEIF, uint32(exc))
+	s.asm.jmp(after)
+}
+
+func (c *Compiler) compileImport(s *scope, e *ast.Import) {
+	for _, alias := range e.Names {
+		module := strings.Split(alias.Name, ".")[0]
+		if !isStdlibModule(module) {
+			c.failNode(e, "module %q is not available", alias.Name)
+			return
+		}
+		dst := s.alloc(1)
+		c.loadStdlibModule(s, module, dst)
+		name := module
+		if alias.AsName != "" {
+			name = alias.AsName
+		} else if strings.Contains(alias.Name, ".") {
+			c.failNode(e, "dotted imports are not implemented yet")
+			return
+		}
+		s.emit(bytecode.OpSETGV, uint32(dst), s.sym(globalName(name)))
+	}
+}
+
+func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
+	if e.Level != 0 {
+		c.failNode(e, "relative imports are not implemented yet")
+		return
+	}
+	module := e.Module
+	if !isStdlibModule(module) {
+		c.failNode(e, "module %q is not available", module)
+		return
+	}
+	modReg := s.alloc(1)
+	c.loadStdlibModule(s, module, modReg)
+	for _, alias := range e.Names {
+		if alias.Name == "*" {
+			c.failNode(e, "import * is not implemented yet")
+			return
+		}
+		name := alias.Name
+		if alias.AsName != "" {
+			name = alias.AsName
+		}
+		dst := s.alloc(1)
+		if stdlibFunction(module, alias.Name) {
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, alias.Name)
+			c.emitPyCall(s, "getmethod", []int{modReg, nameReg}, dst)
+		} else {
+			obj := s.alloc(1)
+			s.emitMove(obj, modReg)
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, alias.Name)
+			c.emitPyCall(s, "getattr", []int{obj, nameReg}, dst)
+		}
+		s.emit(bytecode.OpSETGV, uint32(dst), s.sym(globalName(name)))
+	}
+}
+
+func (c *Compiler) loadStdlibModule(s *scope, name string, dst int) {
+	c.loadPyModule(s, dst)
+	s.emit(bytecode.OpGETMCNST, uint32(dst), s.sym(strings.Title(name)))
+}
+
+func isStdlibModule(name string) bool {
+	switch name {
+	case "math", "sys":
+		return true
+	}
+	return false
+}
+
+func stdlibFunction(module, name string) bool {
+	switch module {
+	case "math":
+		switch name {
+		case "sqrt", "sin", "cos", "tan", "exp", "log", "log10", "floor",
+			"ceil", "fabs", "pow", "fmod", "atan", "atan2", "asin", "acos":
+			return true
+		}
+	case "sys":
+		switch name {
+		case "exit":
+			return true
+		}
+	}
+	return false
+}

@@ -1,7 +1,4 @@
 // Command py2mrb compiles Python 3 source to mruby 4.0.0 bytecode.
-//
-// The code generator is not implemented yet. The command currently supports
-// syntax checking (-c), version output, and parsing diagnostics.
 package main
 
 import (
@@ -11,7 +8,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"strings"
 
+	"github.com/onohiroki/go-mrbc/bytecode"
 	"github.com/onohiroki/py2mrb"
 )
 
@@ -24,12 +24,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { usage(stderr) }
 
-	var version, check bool
+	var version, check, debug bool
+	var out string
 	fs.BoolVar(&version, "version", false, "print version information")
 	fs.BoolVar(&version, "v", false, "print version information")
 	fs.BoolVar(&check, "c", false, "check syntax only")
+	fs.BoolVar(&debug, "g", false, "emit debug information")
+	fs.StringVar(&out, "o", "", "write bytecode to FILE (- for stdout)")
 
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(normalizeArgs(args)); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
@@ -59,6 +62,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
+	opts := py2mrb.Options{FilePath: path, DebugInfo: debug}
 	if check {
 		if err := py2mrb.Check(path, src); err != nil {
 			fmt.Fprintf(stderr, "py2mrb: %v\n", err)
@@ -67,26 +71,55 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	_, err = py2mrb.Compile(context.Background(), src, py2mrb.Options{FilePath: path})
-	if errors.Is(err, py2mrb.ErrNotImplemented) {
-		fmt.Fprintln(stderr, "py2mrb: syntax OK; the code generator is not implemented yet")
+	irep, err := py2mrb.Compile(context.Background(), src, opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "py2mrb: %v\n", err)
 		return 1
 	}
+	binary, err := bytecode.DumpBinaryWithOptions(irep, bytecode.DumpOptions{DebugInfo: debug})
 	if err != nil {
+		fmt.Fprintf(stderr, "py2mrb: %v\n", err)
+		return 1
+	}
+
+	if out == "-" {
+		if _, err := stdout.Write(binary); err != nil {
+			fmt.Fprintf(stderr, "py2mrb: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+	if out == "" {
+		out = strings.TrimSuffix(path, filepath.Ext(path)) + ".mrb"
+	}
+	if err := os.WriteFile(out, binary, 0o644); err != nil {
 		fmt.Fprintf(stderr, "py2mrb: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
+func normalizeArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-o") && arg != "-o" && !strings.HasPrefix(arg, "--") {
+			out = append(out, "-o", arg[2:])
+			continue
+		}
+		out = append(out, arg)
+	}
+	return out
+}
+
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: py2mrb [options] program.py
 
 py2mrb compiles a subset of Python 3 to mruby 4.0.0 bytecode.
-The code generator is not implemented yet; -c checks syntax.
 
 options:
   -c              check syntax only
+  -g              emit debug information
+  -o FILE         write bytecode to FILE (- for stdout)
   -v, --version   print version information
   -h, --help      print this help
 `)

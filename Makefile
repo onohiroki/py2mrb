@@ -1,15 +1,27 @@
 # Makefile for py2mrb.
 
 GO ?= go
+GOMRBC ?= gomrbc
+GOMRUBY ?= gomruby
+MRUBY ?=
 BINARY ?= bin/py2mrb
 
-.PHONY: build test cpython-parse fmt vet check clean
+.PHONY: build test pylib corpus cpython-parse fmt vet check clean
 
 build:
 	$(GO) build -o $(BINARY) ./cmd/py2mrb
 
 test:
 	$(GO) test ./...
+
+# Build the Python runtime library used by generated programs.
+# Requires go-mrbc's gomrbc on PATH (or set GOMRBC).
+pylib:
+	$(GOMRBC) -o runtime/pylib/pylib.mrb runtime/pylib/pylib.rb
+
+# Compile and run the conformance corpus. Set GOMRUBY and optionally MRUBY.
+corpus: build
+	GOMRUBY="$(GOMRUBY)" MRUBY="$(MRUBY)" ./scripts/run-corpus.sh
 
 # Parse the pinned CPython 3.13 test suite with the pure-Go frontend.
 cpython-parse:

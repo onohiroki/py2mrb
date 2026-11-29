@@ -11,14 +11,18 @@ packages, or concurrency.
 
 ## Milestone summary
 
-| Milestone | Theme | Outcome |
-| --- | --- | --- |
-| **M0** | Design and parser selection | Architecture, semantics, roadmap, ADRs, buildable skeleton, pure-Go frontend |
-| **M1** | Frontend and first bytecode | `print`, literals, arithmetic, names, `if`, `while` run on go-mrbvm |
-| **M2** | Functions and data | `def`, calls, list/tuple/dict, `for`, strings, slicing, builtins |
-| **M3** | Objects and errors | Classes, inheritance, exceptions, `with`, project imports |
-| **M4** | Pythonic features | Comprehensions, generators, decorators, `:=` |
-| **M5** | v0.1 | Stdlib subset, differential harness, CLI, docs, release |
+| Milestone | Theme | Outcome | Status |
+| --- | --- | --- | --- |
+| **M0** | Design and parser selection | Architecture, semantics, roadmap, ADRs, buildable skeleton, pure-Go frontend | Done |
+| **M1** | Frontend and first bytecode | `print`, literals, arithmetic, names, `if`, `while` run on go-mrbvm | Core done |
+| **M2** | Functions and data | `def`, calls, list/tuple/dict, `for`, strings, slicing, builtins | Mostly done (`**kwargs` deferred) |
+| **M3** | Objects and errors | Classes, inheritance, exceptions, `with`, project imports | Core done; project imports deferred |
+| **M4** | Pythonic features | Comprehensions, generators, decorators, `:=` | List/dict comprehensions and decorators done; generators deferred |
+| **M5** | v0.1 | Stdlib subset, differential harness, CLI, docs, release | In progress |
+
+The compiler currently produces bytecode for the core corpus and runs it on
+both `go-mrbvm` and mruby 4.0.0. Remaining v0.1 work is the differential
+harness, expanded builtins and standard modules, and release packaging.
 
 ```text
 M0 ──▶ M1 ──▶ M2 ──▶ M3 ──▶ M4 ──▶ M5 (v0.1) ──▶ v0.2 ──▶ v0.3 ──▶ v1.0

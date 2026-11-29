@@ -21,6 +21,12 @@ are expressible in Python; see §17.
 Status notation: **M1**–**M5** are milestones from [roadmap.md](roadmap.md).
 Items marked *deferred* are rejected at compile time in v0.1.
 
+Implementation status: the core semantics below for expressions, control flow,
+functions, closures, classes, exceptions, `with`, list/dict comprehensions, and
+the builtin subset are implemented and run on both VMs. Generators, `match`,
+`**kwargs`, keyword-only parameters, multiple inheritance, project imports, and
+set comprehensions are deferred.
+
 ## 1. Compilation model
 
 ### 1.1 Modules and globals

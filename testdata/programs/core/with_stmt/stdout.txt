@@ -1,0 +1,6 @@
+enter
+7
+exit
+enter
+exit
+ok

@@ -1,0 +1,446 @@
+// Package compiler lowers the grove Python AST to mruby 4.0.0 bytecode.
+package compiler
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+
+	"github.com/ludo-technologies/grove/python/ast"
+	"github.com/ludo-technologies/grove/python/token"
+	"github.com/onohiroki/go-mrbc/bytecode"
+)
+
+// Options controls compilation.
+type Options struct {
+	DebugInfo bool
+}
+
+// Error is a located compile error.
+type Error struct {
+	File   string
+	Line   int
+	Column int
+	Msg    string
+}
+
+func (e *Error) Error() string {
+	if e.Line <= 0 {
+		return fmt.Sprintf("%s: %s", e.File, e.Msg)
+	}
+	return fmt.Sprintf("%s:%d:%d: %s", e.File, e.Line, e.Column, e.Msg)
+}
+
+type funcSig struct {
+	params   []*ast.Arg
+	defaults []ast.Expr
+	simple   bool
+}
+
+type programInfo struct {
+	globals map[string]bool
+	funcs   map[string]bool
+	classes map[string]bool
+	sigs    map[string]*funcSig
+}
+
+type Compiler struct {
+	file string
+	src  []byte
+	opts Options
+	info *programInfo
+	err  error
+}
+
+// Compile compiles a parsed Python module into a top-level irep.
+func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts Options) (*bytecode.Irep, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if mod == nil {
+		return nil, fmt.Errorf("compiler: nil module")
+	}
+	c := &Compiler{file: file, src: src, opts: opts}
+	c.info = collectProgramInfo(mod)
+	top := c.newScope(nil, scopeTop)
+	nameReg := top.alloc(1)
+	c.compileStringLiteral(top, nameReg, "__main__")
+	top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(globalName("__name__")))
+	programName := file
+	if programName == "" {
+		programName = "<string>"
+	}
+	fileNameReg := top.alloc(1)
+	c.compileStringLiteral(top, fileNameReg, programName)
+	discard := top.alloc(1)
+	c.emitPyCall(top, "set_program_name", []int{fileNameReg}, discard)
+	for _, stmt := range mod.Body {
+		c.compileStmt(top, stmt)
+	}
+	if c.err != nil {
+		return nil, c.err
+	}
+	dst := top.alloc(1)
+	top.emit(bytecode.OpLOADNIL, uint32(dst))
+	top.emit(bytecode.OpRETURN, uint32(dst))
+	top.emit(bytecode.OpSTOP)
+	if err := top.finish(); err != nil {
+		return nil, c.errorAt(token.Position{}, "%v", err)
+	}
+	return top.irep, nil
+}
+
+func (c *Compiler) errorAt(pos token.Position, format string, args ...any) error {
+	if c.err != nil {
+		return c.err
+	}
+	line, col := pos.Line, pos.Col+1
+	if line <= 0 {
+		line, col = 1, 1
+	}
+	c.err = &Error{File: c.file, Line: line, Column: col, Msg: fmt.Sprintf(format, args...)}
+	return c.err
+}
+
+func (c *Compiler) fail(pos token.Position, format string, args ...any) {
+	if c.err == nil {
+		c.errorAt(pos, format, args...)
+	}
+}
+
+func (c *Compiler) failNode(n ast.Node, format string, args ...any) {
+	if n == nil {
+		c.fail(token.Position{}, format, args...)
+		return
+	}
+	c.fail(n.Pos(), format, args...)
+}
+
+func collectProgramInfo(mod *ast.Module) *programInfo {
+	info := &programInfo{
+		globals: make(map[string]bool),
+		funcs:   make(map[string]bool),
+		classes: make(map[string]bool),
+		sigs:    make(map[string]*funcSig),
+	}
+	for _, stmt := range mod.Body {
+		collectGlobalStmt(info, stmt)
+	}
+	return info
+}
+
+func collectGlobalStmt(info *programInfo, stmt ast.Stmt) {
+	var addTarget func(ast.Expr)
+	addTarget = func(e ast.Expr) {
+		switch t := e.(type) {
+		case *ast.Name:
+			info.globals[t.Id] = true
+		case *ast.Tuple:
+			for _, elt := range t.Elts {
+				addTarget(elt)
+			}
+		case *ast.List:
+			for _, elt := range t.Elts {
+				addTarget(elt)
+			}
+		case *ast.Starred:
+			addTarget(t.Value)
+		}
+	}
+	switch s := stmt.(type) {
+	case *ast.Assign:
+		for _, t := range s.Targets {
+			addTarget(t)
+		}
+	case *ast.AnnAssign:
+		addTarget(s.Target)
+	case *ast.AugAssign:
+		addTarget(s.Target)
+	case *ast.For:
+		addTarget(s.Target)
+	case *ast.With:
+		for _, item := range s.Items {
+			if item.OptionalVars != nil {
+				addTarget(item.OptionalVars)
+			}
+		}
+	case *ast.FunctionDef:
+		info.globals[s.Name] = true
+		info.funcs[s.Name] = true
+		info.sigs[s.Name] = signatureOf(s)
+	case *ast.ClassDef:
+		info.globals[s.Name] = true
+		info.classes[s.Name] = true
+	case *ast.Import:
+		for _, a := range s.Names {
+			name := a.Name
+			if a.AsName != "" {
+				name = a.AsName
+			} else if i := strings.IndexByte(name, '.'); i >= 0 {
+				name = name[:i]
+			}
+			info.globals[name] = true
+		}
+	case *ast.ImportFrom:
+		for _, a := range s.Names {
+			if a.Name == "*" {
+				continue
+			}
+			name := a.Name
+			if a.AsName != "" {
+				name = a.AsName
+			}
+			info.globals[name] = true
+		}
+	case *ast.Try:
+		for _, h := range s.Handlers {
+			if h.Name != "" {
+				info.globals[h.Name] = true
+			}
+		}
+	}
+}
+
+var exceptionNames = map[string]bool{
+	"BaseException": true, "Exception": true, "ArithmeticError": true,
+	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
+	"IndexError": true, "KeyError": true, "NameError": true,
+	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
+	"StopIteration": true, "TypeError": true, "ValueError": true,
+}
+
+var builtins = map[string]bool{
+	"abs": true, "all": true, "any": true, "bin": true, "bool": true,
+	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
+	"enumerate": true, "filter": true, "float": true, "format": true,
+	"getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
+	"input": true, "int": true, "isinstance": true, "issubclass": true,
+	"iter": true, "len": true, "list": true, "map": true, "max": true,
+	"min": true, "next": true, "object": true, "oct": true, "open": true,
+	"ord": true, "pow": true, "print": true, "range": true, "repr": true,
+	"reversed": true, "round": true, "set": true, "setattr": true,
+	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
+	"zip":           true,
+	"BaseException": true, "Exception": true, "ArithmeticError": true,
+	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true,
+	"IndexError": true, "KeyError": true, "NameError": true,
+	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
+	"StopIteration": true, "TypeError": true, "ValueError": true,
+}
+
+var rubyKeywords = map[string]bool{
+	"__ENCODING__": true, "__FILE__": true, "__LINE__": true, "BEGIN": true,
+	"END": true, "alias": true, "and": true, "begin": true, "break": true,
+	"case": true, "class": true, "def": true, "defined?": true, "do": true,
+	"else": true, "elsif": true, "end": true, "ensure": true, "false": true,
+	"for": true, "if": true, "in": true, "module": true, "next": true,
+	"nil": true, "not": true, "or": true, "redo": true, "rescue": true,
+	"retry": true, "return": true, "self": true, "super": true, "then": true,
+	"true": true, "undef": true, "unless": true, "until": true, "when": true,
+	"while": true, "yield": true,
+}
+
+func rubyName(name string) string {
+	switch name {
+	case "__init__":
+		return "initialize"
+	case "__str__":
+		return "to_s"
+	case "__repr__":
+		return "inspect"
+	case "__len__":
+		return "length"
+	case "__hash__":
+		return "hash"
+	case "__getitem__":
+		return "[]"
+	case "__setitem__":
+		return "[]="
+	case "__contains__":
+		return "include?"
+	case "__iter__":
+		return "each"
+	case "__next__":
+		return "next"
+	case "__eq__":
+		return "=="
+	case "__ne__":
+		return "!="
+	case "__lt__":
+		return "<"
+	case "__le__":
+		return "<="
+	case "__gt__":
+		return ">"
+	case "__ge__":
+		return ">="
+	case "__add__":
+		return "+"
+	case "__sub__":
+		return "-"
+	case "__mul__":
+		return "*"
+	case "__truediv__":
+		return "/"
+	case "__floordiv__":
+		return "div"
+	case "__mod__":
+		return "%"
+	case "__pow__":
+		return "**"
+	case "__call__":
+		return "call"
+	}
+	if rubyKeywords[name] {
+		return "py_" + name
+	}
+	return name
+}
+
+func globalName(name string) string { return "$py_" + name }
+func ivarName(name string) string   { return "@" + rubyName(name) }
+
+func (c *Compiler) loadPyModule(s *scope, dst int) {
+	s.emit(bytecode.OpGETCONST, uint32(dst), s.sym("Py"))
+}
+
+// emitPyCall calls Py.<method>(args...) and writes the result to dst.
+func (c *Compiler) emitPyCall(s *scope, method string, args []int, dst int) {
+	base := s.alloc(1 + len(args))
+	c.loadPyModule(s, base)
+	for i, arg := range args {
+		s.emitMove(base+1+i, arg)
+	}
+	s.emit(bytecode.OpSEND, uint32(base), s.sym(method), uint32(len(args)))
+	s.emitMove(dst, base)
+}
+
+func (c *Compiler) emitTruthy(s *scope, value, dst int) {
+	c.emitPyCall(s, "truthy", []int{value}, dst)
+}
+
+func (c *Compiler) compileInteger(s *scope, dst int, value int64) {
+	switch {
+	case value == -1:
+		s.emit(bytecode.OpLOADI__1, uint32(dst))
+	case value >= 0 && value <= 7:
+		s.emit(bytecode.OpLOADI_0+bytecode.Opcode(value), uint32(dst))
+	case value >= 8 && value <= 255:
+		s.emit(bytecode.OpLOADI8, uint32(dst), uint32(value))
+	case value <= -2 && value >= -255:
+		s.emit(bytecode.OpLOADINEG, uint32(dst), uint32(-value))
+	case value >= math.MinInt16 && value <= math.MaxInt16:
+		s.emit(bytecode.OpLOADI16, uint32(dst), uint32(uint16(int16(value))))
+	case value >= math.MinInt32 && value <= math.MaxInt32:
+		u := uint32(int32(value))
+		s.emit(bytecode.OpLOADI32, uint32(dst), u>>16, u&0xffff)
+	default:
+		index := s.irep.PoolIndex(bytecode.IntEntry(value))
+		s.emit(bytecode.OpLOADL, uint32(dst), uint32(index))
+	}
+}
+
+func (c *Compiler) compileBigInt(s *scope, dst int, value *big.Int) {
+	digits := new(big.Int).Abs(value).String()
+	negative := value.Sign() < 0
+	if len(digits) <= 255 {
+		index := s.irep.PoolIndex(bytecode.BigIntEntry(digits, negative))
+		s.emit(bytecode.OpLOADL, uint32(dst), uint32(index))
+		return
+	}
+	text := digits
+	if negative {
+		text = "-" + text
+	}
+	index := s.irep.PoolIndex(bytecode.StringEntry(text))
+	s.emit(bytecode.OpSTRING, uint32(dst), uint32(index))
+	c.emitPyCall(s, "int_from_str", []int{dst}, dst)
+}
+
+func (c *Compiler) compileStringLiteral(s *scope, dst int, value string) {
+	index := s.irep.PoolIndex(bytecode.StringEntry(value))
+	s.emit(bytecode.OpSTRING, uint32(dst), uint32(index))
+}
+
+func pyBinMethod(op ast.Operator) string {
+	switch op {
+	case ast.Add:
+		return "add"
+	case ast.Sub:
+		return "sub"
+	case ast.Mult:
+		return "mul"
+	case ast.Div:
+		return "div"
+	case ast.FloorDiv:
+		return "floordiv"
+	case ast.Mod:
+		return "mod"
+	case ast.Pow:
+		return "pow"
+	case ast.LShift:
+		return "lshift"
+	case ast.RShift:
+		return "rshift"
+	case ast.BitOr:
+		return "bitor"
+	case ast.BitXor:
+		return "bitxor"
+	case ast.BitAnd:
+		return "bitand"
+	}
+	return ""
+}
+
+func pyCmpMethod(op ast.CmpOp) string {
+	switch op {
+	case ast.Eq:
+		return "eq"
+	case ast.NotEq:
+		return "ne"
+	case ast.Lt:
+		return "lt"
+	case ast.LtE:
+		return "le"
+	case ast.Gt:
+		return "gt"
+	case ast.GtE:
+		return "ge"
+	case ast.Is:
+		return "is_"
+	case ast.IsNot:
+		return "is_not"
+	case ast.In:
+		return "contains"
+	case ast.NotIn:
+		return "not_contains"
+	}
+	return ""
+}
+
+func (c *Compiler) isBuiltin(name string) bool {
+	if !builtins[name] {
+		return false
+	}
+	return true
+}
+
+func parseIntLiteral(v any) (int64, *big.Int, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, nil, true
+	case int:
+		return int64(n), nil, true
+	case *big.Int:
+		if n.IsInt64() {
+			return n.Int64(), nil, true
+		}
+		return 0, n, true
+	}
+	return 0, nil, false
+}
+
+func formatInt(v int64) string { return strconv.FormatInt(v, 10) }

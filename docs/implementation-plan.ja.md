@@ -20,9 +20,13 @@ Python 3 の実用サブセットを mruby 4.0.0 のバイトコード（RITE 04
 現状:
 
 - **M0 完了。** 設計文書、ADR、骨格、パーサ選定を済ませた。
-- **M1 進行中。** `frontend` アダプタと `-c` 構文チェックが動作する。
-  CPython 3.13.7 のテストスイート 1,049 ファイルのパースゲートが CI で
-  通る。IR、コード生成、`pylib` は未実装。
+- **M1〜M4 の主要機能を実装済み。** 式、制御構文、関数、クロージャ、
+  クラス、例外、`with`、list/dict 内包表記、デコレータの一部が
+  `go-mrbvm` と mruby 4.0.0 の両方で動作する。
+- **未実装。** ジェネレータ（`yield`）、`match`、`**kwargs`・
+  キーワード専用引数、多重継承、プロジェクト内 import、set 内包表記、
+  `bytes`、標準ライブラリの大部分。
+- **M5 進行中。** 差分実行ランナー、標準モジュール拡充、リリース整備。
 
 ## 2. 全体像
 
@@ -373,17 +377,16 @@ func Check(filename string, src []byte) error
 func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, error)
 ```
 
-CLI は `mrbc` に寄せます。`-c` は実装済みです。
+CLI は `mrbc` に寄せます。`-c`、`-o`、`-g` は実装済みです。
 
 ```text
 py2mrb -c prog.py
 py2mrb -o prog.mrb prog.py
 py2mrb -g -o prog.mrb prog.py
-py2mrb --dump-ir prog.py
-py2mrb -I lib -o prog.mrb main.py
 ```
 
-`-oFILE` の結合形式、`-o -`、`--` を M5 で対応します。
+`-oFILE` の結合形式、`-I`、`--dump-ast`/`--dump-ir`/`--dump-asm` は今後
+対応します。
 
 ## 7. テスト計画
 

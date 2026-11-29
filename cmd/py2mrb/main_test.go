@@ -55,6 +55,34 @@ func TestCheckInvalid(t *testing.T) {
 	}
 }
 
+func TestCompileWritesMrb(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hello.py")
+	if err := os.WriteFile(path, []byte("print(\"hello\")\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "hello.mrb")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-o", out, path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 4 || string(data[:4]) != "RITE" {
+		t.Fatalf("output does not look like RITE: %q", data[:min(8, len(data))])
+	}
+}
+
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func TestNoArgs(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := run(nil, &stdout, &stderr); code != 2 {

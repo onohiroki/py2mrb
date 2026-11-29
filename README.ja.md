@@ -15,10 +15,11 @@
 **Python 3.13** 文法に対して CPython の `ast` 互換の AST と完全な位置情報を
 返します。py2mrb は Ruby ソースを経由せず、直接バイトコードを生成します。
 
-> **Status: M0（設計）完了、M1 進行中。** 純 Go フロントエンドを組み込み、
-> `py2mrb -c` で構文チェックができます。IR、コード生成、ランタイムは未実装
-> で、正しいファイルをコンパイルすると未実装である旨を表示します。CI では
-> CPython 3.13 のテストスイート全 1,049 ファイルのパースを検証しています。
+> **Status: M1〜M4 の主要機能を実装済み。** Python 3.13 の広いサブセットを
+> RITE 04.00 へコンパイルし、`go-mrbvm` と mruby 4.0.0 の両方で実行できます。
+> コーパステストと CPython パースゲートを備えています。ジェネレータ、
+> `match`、多重継承、プロジェクト内 import、`**kwargs`、標準ライブラリ全体は
+> まだ対象外です。
 
 ## 目的
 
@@ -142,28 +143,28 @@ go-mrbvm                      mruby 4.0.0
 - 正しさより先の最適化。最初のバックエンドは `go-mrbc` と同様に素直な
   バイトコードを出力します。
 
-## v0.1 の対象
+## 実装済みの範囲
 
-| 領域 | 対象 |
+| 領域 | 状態 |
 | --- | --- |
-| 式 | リテラル、名前、算術、比較、論理演算、呼び出し、属性、添字、f-string |
-| 文 | 代入（多重代入・複合代入を含む）、`if`/`elif`/`else`、`while`、`for`、`break`、`continue`、`pass`、`del`、`assert` |
-| 関数 | `def`、位置引数・デフォルト引数・キーワード引数・`*args`・`**kwargs`、`return`、再帰、クロージャ、`lambda`、`nonlocal` |
-| データ | `int`（多倍長）、`float`、`bool`、`None`、`str`、`list`、`tuple`、`dict`、`set`、スライス |
-| 内包表記 | list / dict / set / generator 式 |
-| オブジェクト | クラス、単一継承、インスタンス属性・クラス属性、メソッド、`__init__` と主要な dunder |
-| デコレータ | `@staticmethod`、`@classmethod`、`@property`（それ以外は後回し） |
+| 式 | リテラル、名前、算術、比較、論理演算、呼び出し、属性、添字、スライス、f-string |
+| 文 | 代入（多重代入・複合代入）、`if`/`elif`/`else`、`while`、`for`、`for`/`else`、`while`/`else`、`break`、`continue`、`pass`、`del`、`assert` |
+| 関数 | `def`、位置引数・デフォルト引数・`*args`、静的既知関数へのキーワード呼び出し、`return`、再帰、クロージャ、`nonlocal`、`lambda` |
+| データ | 多倍長 `int`、`float`、`bool`、`None`、`str`、`list`、`tuple`、`dict`、`set`、スライス、list/dict 内包表記 |
+| オブジェクト | クラス、単一継承、インスタンス属性・クラス属性、メソッド、主要 dunder、`super().__init__()` |
+| デコレータ | `@staticmethod`、`@classmethod`、`@property` |
 | コンテキストマネージャ | `with`、`__enter__`、`__exit__`、例外の抑制 |
 | 例外 | `try`/`except`/`else`/`finally`、`raise`、組み込み例外階層 |
-| 反復 | `for`、`range`、`enumerate`、`zip`、`map`、`filter`、ユーザー定義の `__iter__`/`__next__` |
-| ジェネレータ | `yield`、`yield from` |
-| モジュール | プロジェクト内モジュールの `import`/`from ... import`、一部の標準モジュール（`math`、`sys`） |
+| 反復 | シーケンスの `for`、`range`、`enumerate`、`zip`、`map`、`filter`、`reversed` |
+| モジュール | プロジェクト内 import は未対応。`math` と `sys`（`argv`、`exit`）は利用可能 |
 | 組み込み関数 | [docs/semantics.md](docs/semantics.md) に列挙するサブセット |
 
-v0.1 より後に回すもの: 多重継承と C3 MRO、パターンマッチ（`match`）、
-上記 3 つ以外のデコレータ、`except*` と例外グループ、
-`bytes`/`bytearray`、ジェネレータの `send`/`throw`、async、スレッド、
-標準ライブラリの大部分。
+未対応: ジェネレータ（`yield`）、`match`、`**kwargs`・キーワード専用引数、
+多重継承と C3 MRO、set 内包表記、プロジェクト内モジュール import、
+`bytes`/`bytearray`、async、スレッド、標準ライブラリの大部分。
+
+既知の差異: CPython の 17 桁の最短浮動小数点表記（VM の短い表記を使う）、
+`reversed()` がイテレータではなくリストを返す、トレースバック形式が異なる。
 
 ## 例
 
@@ -176,13 +177,7 @@ for name in ["alice", "bob"]:
     greet(name)
 ```
 
-構文チェックは現在動作します。
-
-```sh
-py2mrb -c examples/hello.py
-```
-
-予定しているコンパイルと実行:
+コンパイルと実行:
 
 ```sh
 py2mrb -o hello.mrb examples/hello.py
@@ -197,25 +192,26 @@ gomruby -r runtime/pylib/pylib.mrb hello.mrb
 mruby -r runtime/pylib/pylib.mrb hello.mrb
 ```
 
-## 予定している CLI
+`pylib.mrb` は `go-mrbc` の `gomrbc` でビルドします。
+
+```sh
+GOMRBC=/path/to/gomrbc make pylib
+```
+
+## CLI
 
 ```text
 py2mrb [switches] program.py
 
   -o FILE        バイトコードの出力先（既定: program.mrb、- で標準出力）
-  -c             構文チェックのみ（実装済み）
+  -c             構文チェックのみ
   -g             デバッグ情報（ソース行）を出力
-  -I DIR         プロジェクトモジュールの検索パスを追加
-  --dump-ast     パースした AST を表示
-  --dump-ir      py2mrb IR を表示
-  --dump-asm     生成した命令列を表示
   -v, --version  バージョン情報を表示
 ```
 
-適用できる範囲で `mrbc` の慣習（`-oFILE` の結合形式、`-` による標準出力）に
-合わせます。
+`-oFILE`、`-I`、AST/IR/命令列のダンプは今後対応します。
 
-## 予定している Go API
+## Go API
 
 ```go
 if err := py2mrb.Check("macro.py", source); err != nil {
@@ -261,6 +257,7 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 ## 必要条件
 
 - Go 1.24.6 以上
+- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.1.1（`gomrbc`）
 - CPython テストスイートの検証にのみ Python 3.13 以上（ビルドと生成
   プログラムの実行には不要）
 - 実行テスト用に `go-mrbvm` v0.1.6 以上
@@ -274,7 +271,17 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 make build          # bin/py2mrb をビルド
 make test           # go test ./...
 make check          # gofmt、go vet、go test
+make pylib          # pylib.mrb をビルド（gomrbc が必要）
+make corpus         # コーパスを go-mrbvm で実行
 make cpython-parse  # CPython 3.13.7 を取得し、テストスイートをパース
+```
+
+両 VM でコーパスを実行:
+
+```sh
+GOMRBC=/path/to/gomrbc make pylib
+RBENV_VERSION=mruby-4.0.0 \
+GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
 ```
 
 `make cpython-parse` は CPython のソース tarball を `.cache/` に取得し、

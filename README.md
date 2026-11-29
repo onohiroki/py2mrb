@@ -16,11 +16,11 @@ recursive-descent parser that reproduces CPython's `ast` for the **Python
 3.13** grammar, with full source positions. py2mrb emits bytecode directly;
 no Ruby source is generated in the normal pipeline.
 
-> **Status: M0 design complete, M1 in progress.** The pure-Go frontend is
-> wired and `py2mrb -c` checks Python syntax. The IR, code generator, and
-> runtime library are not implemented yet; compiling a valid file reports
-> that. CI parses the entire CPython 3.13 test suite (1,049 files) with the
-> frontend as a conformance gate.
+> **Status: core M1–M4 features are implemented.** py2mrb compiles a
+> substantial Python 3.13 subset to RITE 04.00 and runs the result on both
+> `go-mrbvm` and mruby 4.0.0. The repository includes a conformance corpus and
+> a CPython parse gate. Generators, `match`, multiple inheritance, project
+> imports, `**kwargs`, and the wider standard library are still deferred.
 
 ## Why
 
@@ -159,31 +159,32 @@ subprocess.
 - Performance work before correctness. The first backend emits
   straightforward bytecode, like `go-mrbc` does.
 
-## Planned language support
+## Language support
 
-The **v0.1 target** is the subset below. Milestones and exit criteria are in
-[docs/roadmap.md](docs/roadmap.md).
+The current compiler implements:
 
-| Area | v0.1 target |
+| Area | Status |
 | --- | --- |
-| Expressions | literals, names, arithmetic, comparisons, boolean operators, calls, attributes, subscripts, f-strings |
-| Statements | assignment (including unpacking and augmented assignment), `if`/`elif`/`else`, `while`, `for`, `break`, `continue`, `pass`, `del`, `assert` |
-| Functions | `def`, positional/default/keyword/`*args`/`**kwargs`, `return`, recursion, closures, `lambda`, `nonlocal` |
-| Data | `int` (arbitrary precision), `float`, `bool`, `None`, `str`, `list`, `tuple`, `dict`, `set`, slicing |
-| Comprehensions | list, dict, set, and generator expressions |
-| Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods |
-| Decorators | `@staticmethod`, `@classmethod`, `@property`; other decorators deferred |
+| Expressions | literals, names, arithmetic, comparisons, boolean operators, calls, attributes, subscripts, slicing, f-strings |
+| Statements | assignment (including unpacking and augmented assignment), `if`/`elif`/`else`, `while`, `for`, `for`/`else`, `while`/`else`, `break`, `continue`, `pass`, `del`, `assert` |
+| Functions | `def`, positional/default/`*args` parameters, keyword calls to statically known functions, `return`, recursion, closures, `nonlocal`, `lambda` |
+| Data | arbitrary-precision `int`, `float`, `bool`, `None`, `str`, `list`, `tuple`, `dict`, `set`, slicing, list/dict comprehensions |
+| Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods, `super().__init__()` |
+| Decorators | `@staticmethod`, `@classmethod`, `@property` |
 | Context managers | `with`, `__enter__`, `__exit__`, exception suppression |
 | Exceptions | `try`/`except`/`else`/`finally`, `raise`, built-in exception hierarchy |
-| Iteration | `for`, `range`, `enumerate`, `zip`, `map`, `filter`, user-defined `__iter__`/`__next__` |
-| Generators | `yield`, `yield from` |
-| Modules | project modules with `import`/`from ... import`, selected standard modules (`math`, `sys`) |
+| Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
+| Modules | project free imports are deferred; `math` and `sys` (`argv`, `exit`) are available |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Deferred beyond v0.1: multiple inheritance and C3 MRO, pattern matching
-(`match`), decorators other than the three listed, `except*` and exception
-groups, `bytes`/`bytearray`, generator `send`/`throw`, async, threads, and
-most of the standard library.
+Deferred: generators (`yield`), `match`, `**kwargs` and keyword-only
+parameters, multiple inheritance and C3 MRO, comprehensions for sets, project
+module imports, `bytes`/`bytearray`, async, threads, and most of the standard
+library.
+
+Known divergences include CPython's 17-digit shortest float repr (the runtime
+uses the VM's shorter representation), `reversed()` returning a list instead of
+an iterator, and the lack of CPython-style traceback formatting.
 
 ## Example
 
@@ -196,13 +197,7 @@ for name in ["alice", "bob"]:
     greet(name)
 ```
 
-Syntax checking works today:
-
-```sh
-py2mrb -c examples/hello.py
-```
-
-Planned compilation and execution:
+Compile and run:
 
 ```sh
 py2mrb -o hello.mrb examples/hello.py
@@ -217,25 +212,27 @@ The same file can be run by the reference VM:
 mruby -r runtime/pylib/pylib.mrb hello.mrb
 ```
 
-## Planned CLI
+`pylib.mrb` is built from `runtime/pylib/pylib.rb` with `go-mrbc`:
+
+```sh
+GOMRBC=/path/to/gomrbc make pylib
+```
+
+## CLI
 
 ```text
 py2mrb [switches] program.py
 
   -o FILE        write bytecode to FILE (default: program.mrb, - for stdout)
-  -c             check syntax only (implemented)
+  -c             check syntax only
   -g             emit debug information (source lines)
-  -I DIR         add DIR to the project module search path
-  --dump-ast     print the parsed AST
-  --dump-ir      print the py2mrb IR
-  --dump-asm     print the generated instruction sequence
   -v, --version  print version information
 ```
 
-The CLI will follow `mrbc` conventions where they apply, including the
-attached `-oFILE` form and `-` for standard output.
+`-oFILE`, `-I`, and the AST/IR/assembly dump switches are planned. The
+implemented switches follow `mrbc` conventions where they apply.
 
-## Planned Go API
+## Go API
 
 ```go
 import (
@@ -291,15 +288,11 @@ py2mrb/
 ├── py2mrb.go          public API
 ├── frontend/          grove adapter, parser contract, CPython corpus test
 ├── cmd/py2mrb/        command-line interface
-├── internal/
-│   ├── analyze/       scopes, bindings, classes, imports (planned)
-│   ├── ir/            small Python-specific IR (planned)
-│   └── codegen/       IR -> bytecode.Irep (planned)
-├── runtime/pylib/     Ruby implementation of Py.* helpers (planned)
-├── cmd/pycompat/      differential runner against CPython (planned)
-├── scripts/           CPython test-suite fetch and manifest tools
+├── internal/compiler/ AST -> RITE bytecode
+├── runtime/pylib/     Ruby implementation of Py.* helpers
+├── scripts/           CPython fetch/manifest and corpus runner
+├── testdata/programs/ conformance programs with expected stdout
 ├── examples/
-├── testdata/          conformance programs and golden files (planned)
 ├── docs/
 └── third_party/
 ```
@@ -318,6 +311,7 @@ py2mrb/
 ## Requirements
 
 - Go 1.24.6 or newer
+- `go-mrbc` v0.1.1 (`gomrbc`) to build `runtime/pylib/pylib.mrb`
 - Python 3.13 or newer **only** for the CPython test-suite conformance gate
   (the build and compiled programs do not need Python)
 - `go-mrbvm` v0.1.6 or newer for execution tests
@@ -331,7 +325,17 @@ py2mrb/
 make build          # build bin/py2mrb
 make test           # go test ./...
 make check          # gofmt, go vet, go test
+make pylib          # build runtime/pylib/pylib.mrb (needs gomrbc)
+make corpus         # compile and run testdata/programs on go-mrbvm
 make cpython-parse  # download CPython 3.13.7 and parse its test suite
+```
+
+Run the corpus on both VMs:
+
+```sh
+GOMRBC=/path/to/gomrbc make pylib
+RBENV_VERSION=mruby-4.0.0 \
+GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
 ```
 
 `make cpython-parse` fetches the CPython source tarball into `.cache/`, builds

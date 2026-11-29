@@ -2,22 +2,24 @@ package py2mrb
 
 import (
 	"context"
-	"errors"
 	"strings"
 	"testing"
 )
 
-func TestCompileNotImplemented(t *testing.T) {
-	_, err := Compile(context.Background(), []byte("x = 1\n"), Options{FilePath: "macro.py"})
-	if !errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("err = %v, want ErrNotImplemented", err)
+func TestCompile(t *testing.T) {
+	irep, err := Compile(context.Background(), []byte("x = 1\nprint(x)\n"), Options{FilePath: "macro.py"})
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	if irep == nil || len(irep.Code) == 0 {
+		t.Fatal("Compile returned an empty irep")
 	}
 }
 
 func TestCompileSyntaxError(t *testing.T) {
 	_, err := Compile(context.Background(), []byte("def f(:\n    pass\n"), Options{FilePath: "macro.py"})
-	if err == nil || errors.Is(err, ErrNotImplemented) {
-		t.Fatalf("err = %v, want a syntax error", err)
+	if err == nil {
+		t.Fatal("Compile succeeded, want a syntax error")
 	}
 	if !strings.HasPrefix(err.Error(), "macro.py:1:") {
 		t.Errorf("err = %q, want macro.py:1: prefix", err)
