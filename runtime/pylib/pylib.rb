@@ -8007,6 +8007,7 @@ end
 
 class TracebackFrame
   attr_reader :filename, :lineno, :name
+  attr_writer :lineno
 
   def initialize(filename, lineno, name)
     @filename = filename
@@ -8289,11 +8290,16 @@ class ReParser
     @flags = flags
     @pos = 0
     @groups = 0
+    @names = {}
     @ignore_case = (flags & 2) != 0
   end
 
   def groups
     @groups
+  end
+
+  def names
+    @names
   end
 
   def parse
@@ -8327,18 +8333,48 @@ class ReParser
     if ch == "("
       @pos += 1
       capturing = true
+      capture = nil
+      named = nil
+      assertion = nil
       if @pattern[@pos, 2] == "?:"
         capturing = false
         @pos += 2
+      elsif @pattern[@pos, 2] == "?P"
+        @pos += 2
+        close = @pattern.index(">", @pos)
+        raise ReError, "malformed named group" if close.nil?
+        named = @pattern[@pos + 1, close - @pos - 1]
+        @pos = close + 1
+      elsif @pattern[@pos, 2] == "?="
+        assertion = :lookahead
+        capturing = false
+        @pos += 2
+      elsif @pattern[@pos, 2] == "?!"
+        assertion = :neg_lookahead
+        capturing = false
+        @pos += 2
+      elsif @pattern[@pos, 3] == "?<="
+        assertion = :lookbehind
+        capturing = false
+        @pos += 3
+      elsif @pattern[@pos, 3] == "?<!"
+        assertion = :neg_lookbehind
+        capturing = false
+        @pos += 3
       end
       if capturing
         @groups += 1
         capture = @groups
+        @names[named] = capture unless named.nil?
       end
       inner = parse_alt
       raise ReError, "unbalanced parenthesis" unless @pattern[@pos, 1] == ")"
       @pos += 1
-      node = ReNode.new(:group, nil, [inner], 0, nil, true, capture)
+      if assertion.nil?
+        node = ReNode.new(:group, nil, [inner], 0, nil, true, capture)
+      else
+        node = ReNode.new(assertion, nil, [inner])
+      end
     elsif ch == "["
       node = parse_class
     elsif ch == "."
@@ -8462,6 +8498,10 @@ class ReMatchObject
   end
 
   def group(index = 0)
+    if index.is_a?(String)
+      index = @pattern.named_group_index(index)
+      return nil if index.nil?
+    end
     item = @captures[index]
     return nil if item.nil?
     @string[item[0], item[1] - item[0]]
@@ -8478,7 +8518,11 @@ class ReMatchObject
   end
 
   def groupdict
-    Py::Dict.new
+    out = Py::Dict.new
+    @pattern.named_groups.each do |name, index|
+      out[name] = group(index)
+    end
+    out
   end
 
   def start(index = 0)
@@ -8510,7 +8554,23 @@ class RePatternObject
   def initialize(pattern, flags = 0)
     @pattern = pattern
     @flags = flags
-    @root = ReParser.new(pattern, flags).parse
+    parser = ReParser.new(pattern, flags)
+    @root = parser.parse
+    @named_groups = parser.names
+  end
+
+  def named_group_index(name)
+    @named_groups[name]
+  end
+
+  def named_groups
+    @named_groups
+  end
+
+  def groupindex
+    out = Py::Dict.new
+    @named_groups.each { |key, value| out[key] = value }
+    out
   end
 
   def match(text, pos = 0)
@@ -8761,6 +8821,28 @@ class Matcher
         end
       end
       []
+    when :lookahead
+      results = match_node(node.children[0], pos, captures)
+      results.empty? ? [] : [[pos, captures]]
+    when :neg_lookahead
+      results = match_node(node.children[0], pos, captures)
+      results.empty? ? [[pos, captures]] : []
+    when :lookbehind
+      index = 0
+      while index <= pos
+        results = match_node(node.children[0], index, captures.dup)
+        results.each { |state| return [[pos, captures]] if state[0] == pos }
+        index += 1
+      end
+      []
+    when :neg_lookbehind
+      index = 0
+      while index <= pos
+        results = match_node(node.children[0], index, captures.dup)
+        results.each { |state| return [] if state[0] == pos }
+        index += 1
+      end
+      [[pos, captures]]
     when :group
       results = match_node(node.children[0], pos, captures)
       unless node.capture.nil?
@@ -9197,6 +9279,13 @@ module PyCall
 
   def self.push_frame(name, file, line)
     frames << TracebackFrame.new(file, line, name)
+    nil
+  end
+
+  def self.set_line(line)
+    if !frames.empty?
+      frames[frames.length - 1].lineno = line
+    end
     nil
   end
 

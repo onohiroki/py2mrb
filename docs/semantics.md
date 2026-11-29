@@ -274,9 +274,10 @@ Rules:
 - `bytes` methods such as `decode`, `hex`, `find`, `split`, `strip`, and
   `replace` are implemented; `str.encode` remains deferred.
 - `re` provides a pure-Ruby subset: literals, classes, anchors, groups,
-  alternation, `*`/`+`/`?`/`{m,n}`, `match`, `search`, `fullmatch`,
-  `findall`, `finditer`, `sub`, and `split`. Lookarounds, named groups, and
-  advanced Unicode classes remain deferred.
+  named groups, lookahead/lookbehind assertions, alternation,
+  `*`/`+`/`?`/`{m,n}`, `match`, `search`, `fullmatch`, `findall`, `finditer`,
+  `sub`, and `split`. Character classes are ASCII-oriented; advanced Unicode
+  properties remain deferred.
 - t-strings (PEP 750) are Python 3.14-only and rejected by the v0.1 grammar
   target.
 
@@ -591,8 +592,8 @@ metadata:
    are imposed by the VM, not by CPython's defaults.
 10. `__cause__`, `__context__`, and `__traceback__` are populated for Python
     exceptions raised explicitly or through the call helpers. The `traceback`
-    module formats frames with definition lines; per-statement lines and
-    native VM errors are still approximate.
+    module uses statement-level line tracking for generated functions;
+    native VM errors are annotated when they reach a Python `except` handler.
 11. `sys.exit` and `open` are mediated by the VM's sandbox.
 12. Multiple-inheritance MRO beyond the first base, metaclasses,
     descriptors, and `__slots__` are not supported.

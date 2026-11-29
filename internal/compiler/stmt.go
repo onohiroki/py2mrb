@@ -12,6 +12,14 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		return
 	}
 	s.markLine(stmt.Pos())
+	if s.hasFrame {
+		if pos := stmt.Pos(); pos.Line > 0 {
+			lineReg := s.alloc(1)
+			c.compileInteger(s, lineReg, int64(pos.Line))
+			out := s.alloc(1)
+			c.emitModuleCall(s, "PyCall", "set_line", []int{lineReg}, out)
+		}
+	}
 	sp0 := s.sp
 	defer func() { s.sp = sp0 }()
 
@@ -623,6 +631,8 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth int) {
 	exc := s.alloc(1)
 	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	annotateOut := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "annotate", []int{exc}, annotateOut)
 	clearOut := s.alloc(1)
 	clearName := s.alloc(1)
 	c.compileStringLiteral(s, clearName, s.methodName)
