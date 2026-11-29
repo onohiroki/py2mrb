@@ -447,6 +447,57 @@ module Py
     def self.pi
       3.141592653589793
     end
+
+    def self.e
+      2.718281828459045
+    end
+
+    def self.inf
+      Float::INFINITY
+    end
+
+    def self.nan
+      0.0 / 0.0
+    end
+
+    def self.isnan(x)
+      x.is_a?(Float) && x.nan?
+    end
+
+    def self.isinf(x)
+      x == Float::INFINITY || x == -Float::INFINITY
+    end
+
+    def self.trunc(x)
+      x.to_i
+    end
+
+    def self.hypot(x, y)
+      (x * x + y * y) ** 0.5
+    end
+
+    def self.degrees(x)
+      x * 180.0 / pi
+    end
+
+    def self.radians(x)
+      x * pi / 180.0
+    end
+
+    def self.gcd(a, b)
+      a.gcd(b)
+    end
+
+    def self.factorial(n)
+      return 1 if n <= 1
+      result = 1
+      i = 2
+      while i <= n
+        result *= i
+        i += 1
+      end
+      result
+    end
   end
 
   module Sys
@@ -456,6 +507,22 @@ module Py
 
     def self.argv
       Py.argv
+    end
+
+    def self.stdout
+      STDOUT
+    end
+
+    def self.stderr
+      STDERR
+    end
+
+    def self.stdin
+      STDIN
+    end
+
+    def self.maxsize
+      9223372036854775807
     end
   end
 
@@ -612,8 +679,8 @@ module Py
   end
 
   def self.eq(a, b)
-    if (a.is_a?(Integer) || a.is_a?(Float) || a == true || a == false) &&
-       (b.is_a?(Integer) || b.is_a?(Float) || b == true || b == false)
+    if numeric_pair?(a, b)
+      return false if float_nan?(a) || float_nan?(b)
       return num(a) == num(b)
     end
     a == b
@@ -623,24 +690,45 @@ module Py
     !eq(a, b)
   end
 
+  def self.numeric_pair?(a, b)
+    (a.is_a?(Integer) || a.is_a?(Float) || a == true || a == false) &&
+      (b.is_a?(Integer) || b.is_a?(Float) || b == true || b == false)
+  end
+
+  def self.float_nan?(value)
+    value.is_a?(Float) && value.nan?
+  end
+
   def self.lt(a, b)
-    if (a.is_a?(Integer) || a.is_a?(Float) || a == true || a == false) &&
-       (b.is_a?(Integer) || b.is_a?(Float) || b == true || b == false)
+    if numeric_pair?(a, b)
+      return false if float_nan?(a) || float_nan?(b)
       return num(a) < num(b)
     end
     a < b
   end
 
   def self.le(a, b)
-    lt(a, b) || eq(a, b)
+    if numeric_pair?(a, b)
+      return false if float_nan?(a) || float_nan?(b)
+      return num(a) <= num(b)
+    end
+    a <= b
   end
 
   def self.gt(a, b)
-    !le(a, b)
+    if numeric_pair?(a, b)
+      return false if float_nan?(a) || float_nan?(b)
+      return num(a) > num(b)
+    end
+    a > b
   end
 
   def self.ge(a, b)
-    !lt(a, b)
+    if numeric_pair?(a, b)
+      return false if float_nan?(a) || float_nan?(b)
+      return num(a) >= num(b)
+    end
+    a >= b
   end
 
   def self.is_(a, b)
@@ -1254,12 +1342,66 @@ module Py
     to_array(value).each
   end
 
+  def self.iter(value)
+    iterator(value)
+  end
+
+  def self.input(prompt = "")
+    print(prompt) unless prompt.nil? || prompt == ""
+    line = gets
+    line.nil? ? "" : line.chomp
+  end
+
+  def self.object
+    Object.new
+  end
+
   def self.call(callable, args)
+    return callable.new(*args) if callable.is_a?(Class)
     callable.call(*args)
   end
 
   def self.call_star(callable, args)
+    return callable.new(*args) if callable.is_a?(Class)
     callable.call(*args)
+  end
+
+  def self.call_method_kw(object, name, args, kwargs)
+    if object.is_a?(Array) && name == "sort"
+      reverse = kwargs.key?("reverse") ? truthy(kwargs["reverse"]) : false
+      if kwargs.key?("key")
+        key = kwargs["key"]
+        object.sort_by! { |item| call(key, [item]) }
+      else
+        object.sort!
+      end
+      object.reverse! if reverse
+      return nil
+    end
+    if object.is_a?(String) && name == "split"
+      separator = kwargs.key?("sep") ? kwargs["sep"] : nil
+      maxsplit = kwargs.key?("maxsplit") ? kwargs["maxsplit"] : -1
+      base = separator.nil? ? object.split : object.split(separator)
+      if maxsplit >= 0
+        head = base[0, maxsplit]
+        tail = base[maxsplit..-1]
+        return head + [tail.join(separator.nil? ? " " : separator)]
+      end
+      return base
+    end
+    if object.is_a?(Py::Dict) && name == "get"
+      key = args[0]
+      return object[key] if object.key?(key)
+      return kwargs.key?("default") ? kwargs["default"] : nil
+    end
+    if object.is_a?(Py::Dict) && name == "pop"
+      key = args[0]
+      return object.delete(key) if object.key?(key)
+      return kwargs["default"] if kwargs.key?("default")
+      raise Py::KeyError, Py.repr(key)
+    end
+    return call_method(object, name, *args) if kwargs.length == 0
+    object.send(name, *args)
   end
 
   def self.call_method(object, name, *args)

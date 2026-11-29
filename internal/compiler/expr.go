@@ -319,8 +319,12 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 				}
 			}
 		}
+		if attr, ok := e.Func.(*ast.Attribute); ok && hasKeywords && !hasStarred {
+			c.compileMethodKwCall(s, attr, e.Args, e.Keywords, dst)
+			return
+		}
 		if hasKeywords {
-			c.failNode(e, "keyword arguments are only supported for statically known functions and builtins")
+			c.failNode(e, "keyword arguments are only supported for statically known functions, methods, and builtins")
 		} else {
 			switch fn := e.Func.(type) {
 			case *ast.Name:
@@ -453,42 +457,42 @@ func (c *Compiler) buildArgsArray(s *scope, args []ast.Expr) int {
 }
 
 func (c *Compiler) compileBuiltinKwCall(s *scope, name string, args []ast.Expr, keywords []*ast.Keyword, dst int) {
-	argArray := s.alloc(1)
-	s.emit(bytecode.OpARRAY, uint32(argArray), 0)
-	for _, arg := range args {
-		if starred, ok := arg.(*ast.Starred); ok {
-			value := s.alloc(1)
-			c.compileExpr(s, starred.Value, value)
-			out := s.alloc(1)
-			c.emitPyCall(s, "arg_extend", []int{argArray, value}, out)
-			continue
-		}
-		value := s.alloc(1)
-		c.compileExpr(s, arg, value)
-		out := s.alloc(1)
-		c.emitPyCall(s, "arg_append", []int{argArray, value}, out)
-	}
+	argArray := c.buildArgsArray(s, args)
+	kwDict := c.buildKwargsDict(s, keywords)
+	nameReg := s.alloc(1)
+	c.compileStringLiteral(s, nameReg, name)
+	c.emitPyCall(s, "call_builtin", []int{nameReg, argArray, kwDict}, dst)
+}
 
+func (c *Compiler) compileMethodKwCall(s *scope, fn *ast.Attribute, args []ast.Expr, keywords []*ast.Keyword, dst int) {
+	receiver := s.alloc(1)
+	c.compileExpr(s, fn.Value, receiver)
+	argArray := c.buildArgsArray(s, args)
+	kwDict := c.buildKwargsDict(s, keywords)
+	nameReg := s.alloc(1)
+	c.compileStringLiteral(s, nameReg, rubyName(fn.Attr))
+	c.emitPyCall(s, "call_method_kw", []int{receiver, nameReg, argArray, kwDict}, dst)
+}
+
+func (c *Compiler) buildKwargsDict(s *scope, keywords []*ast.Keyword) int {
 	kwDict := s.alloc(1)
 	if len(keywords) == 0 {
 		s.emit(bytecode.OpHASH, uint32(kwDict), 0)
 		c.emitPyCall(s, "dict", []int{kwDict}, kwDict)
-	} else {
-		base := s.alloc(2 * len(keywords))
-		for i, kw := range keywords {
-			if kw.Arg == "" {
-				c.failNode(kw, "**kwargs in builtin calls is not implemented yet")
-				return
-			}
-			c.compileStringLiteral(s, base+2*i, kw.Arg)
-			c.compileExpr(s, kw.Value, base+2*i+1)
-		}
-		s.emit(bytecode.OpHASH, uint32(base), uint32(len(keywords)))
-		c.emitPyCall(s, "dict", []int{base}, kwDict)
+		return kwDict
 	}
-	nameReg := s.alloc(1)
-	c.compileStringLiteral(s, nameReg, name)
-	c.emitPyCall(s, "call_builtin", []int{nameReg, argArray, kwDict}, dst)
+	base := s.alloc(2 * len(keywords))
+	for i, kw := range keywords {
+		if kw.Arg == "" {
+			c.failNode(kw, "**kwargs in calls is not implemented yet")
+			return kwDict
+		}
+		c.compileStringLiteral(s, base+2*i, kw.Arg)
+		c.compileExpr(s, kw.Value, base+2*i+1)
+	}
+	s.emit(bytecode.OpHASH, uint32(base), uint32(len(keywords)))
+	c.emitPyCall(s, "dict", []int{base}, kwDict)
+	return kwDict
 }
 
 func (c *Compiler) isSuperCall(e ast.Expr) bool {

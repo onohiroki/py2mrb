@@ -488,9 +488,13 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	}
 	index := parent.irep.AddChild(child)
 	parent.emit(bytecode.OpEXEC, uint32(base), uint32(index))
-	parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(globalName(def.Name)))
-	c.info.globals[def.Name] = true
-	c.info.classes[def.Name] = true
+	if parent.kind == scopeMethod {
+		c.assignTarget(parent, &ast.Name{Base: def.Base, Id: def.Name}, base, false)
+	} else {
+		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(globalName(def.Name)))
+		c.info.globals[def.Name] = true
+		c.info.classes[def.Name] = true
+	}
 }
 
 func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.Irep {

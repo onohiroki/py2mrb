@@ -40,3 +40,37 @@ jobs:
 
       - name: Parse the CPython 3.13 test suite
         run: make cpython-parse
+
+  corpus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Build mruby 4.0.0
+        run: |
+          git clone --depth 1 --branch 4.0.0 https://github.com/mruby/mruby.git mruby
+          cd mruby
+          rake
+
+      - name: Add mruby to PATH
+        run: echo "$GITHUB_WORKSPACE/mruby/build/host/bin" >> "$GITHUB_PATH"
+
+      - name: Install gomrbc and gomruby
+        run: |
+          go install github.com/onohiroki/go-mrbc/cmd/gomrbc@v0.1.1
+          go install github.com/onohiroki/go-mrbvm/cmd/gomruby@v0.1.6
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build pylib and run the corpus
+        run: |
+          make pylib
+          make corpus MRUBY=mruby
