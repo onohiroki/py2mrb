@@ -25,7 +25,8 @@ Implementation status: the core semantics below for expressions, control flow,
 functions, closures, classes, exceptions, `with`, comprehensions, generators,
 basic `match`, and the builtin subset are implemented and run on both VMs.
 Generator `send`/`throw`/`close`, advanced `match` patterns, `**kwargs`,
-keyword-only parameters, multiple inheritance, and project imports are deferred.
+keyword-only parameters, and full multiple-inheritance MRO are deferred.
+Project imports are implemented.
 
 ## 1. Compilation model
 
@@ -81,9 +82,9 @@ top-level name in this set is rejected.
 - Class-body assignments become class attributes stored on the class object.
 - `C(...)` compiles to `Py.construct(C, args, kwargs)`, which calls
   `__init__` and verifies that it returns `None`.
-- Inheritance is single inheritance in v0.1. The base must be a class; if
-  several bases are given, only one may be a non-`object` class, otherwise
-  compilation fails with an "unsupported: multiple inheritance" error.
+- Inheritance supports a single effective superclass. When several bases are
+  given, the first non-`object` base is used as the Ruby superclass and the
+  remaining bases are accepted but do not contribute methods or a C3 MRO.
 - `super()` and `super().method(...)` call the parent implementation through
   Ruby `super` or `Py.super_send`.
 
@@ -135,8 +136,8 @@ analyzer records which ones a class defines; `Py` helpers dispatch to them.
 | generator | `Enumerator` | body compiled as an enumerator block |
 | exception | `Py::BaseException` instance | see §12 |
 
-`bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`, and user-defined
-`__slots__` objects are deferred.
+`bytes`, `bytearray`, `memoryview`, and `frozenset` are implemented as runtime
+types. `complex` and user-defined `__slots__` objects are deferred.
 
 ## 3. Truthiness (M1)
 
@@ -269,7 +270,8 @@ Rules:
   `index`, `rindex`, `count`, `replace`, `isdigit`, `isalpha`, `isalnum`,
   `isspace`, `islower`, `isupper`, `title`, `capitalize`, `zfill`, `format`.
   Unicode case mapping may differ from the host Ruby version in rare cases.
-- `encode`, `decode`, `bytes`, and `bytearray` are deferred.
+- `bytes` methods such as `decode`, `hex`, `find`, `split`, `strip`, and
+  `replace` are implemented; `str.encode` remains deferred.
 - t-strings (PEP 750) are Python 3.14-only and rejected by the v0.1 grammar
   target.
 
@@ -323,7 +325,7 @@ operations on views are deferred.
 `clear`, `copy`, `update`, and `union`, `intersection`, `difference`,
 `symmetric_difference`, plus the corresponding operators, `issubset`,
 `issuperset`, and `isdisjoint`. Set iteration order is unspecified and may
-differ from CPython. `frozenset` is deferred.
+differ from CPython. `frozenset` is implemented as an immutable set.
 
 ### 7.5 Unpacking and deletion
 
@@ -579,8 +581,8 @@ metadata:
    are imposed by the VM, not by CPython's defaults.
 10. Exception chaining (`__cause__`, `__context__`) is not populated.
 11. `sys.exit` and `open` are mediated by the VM's sandbox.
-12. Multiple inheritance, metaclasses, descriptors, and `__slots__` are not
-    supported.
+12. Multiple-inheritance MRO beyond the first base, metaclasses,
+    descriptors, and `__slots__` are not supported.
 
 ## 17. Deferred and rejected constructs
 
@@ -595,7 +597,7 @@ The compiler rejects these with a located "unsupported" error in v0.1:
   tuples (parser limitation)
 - metaclasses (`metaclass=`), descriptors, `__getattr__`/`__setattr__`
   custom behavior, `__slots__`
-- multiple inheritance and C3 MRO
+- multiple-inheritance MRO beyond the first base, and C3 linearization
 - decorators other than `staticmethod`, `classmethod`, and `property`
 - `except*` and exception groups
 - match rest patterns, mapping rest patterns, and positional class patterns

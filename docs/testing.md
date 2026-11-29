@@ -108,8 +108,8 @@ files), 2026-11-29:
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile as-is | 205 / 1,049 (19.5%) | unsupported decorators 124, relative imports 99, bytes literals 95, profile exclusions 86, keyword calls 67, `**kwargs` 65, multiple inheritance 58, dotted imports 42+27+20, other |
-| Behavioral unittest suite | not run | runtime imports of `unittest` / `test.support` and stdlib dependencies are not complete |
+| Compile as-is | 287 / 1,049 (27.4%) | unsupported decorators, relative imports, profile exclusions, keyword calls, `**kwargs`, dotted imports, async, and other gaps |
+| Tier C unittest run | 3 pass / 56 compiled (391 scanned) | `unittest` and `test.support` shims run tests; 335 files still fail to compile |
 
 Import syntax is now accepted broadly: unknown modules compile to a runtime
 `Py.import_module`/`Py.import_from` call and raise `ImportError` at run time.
@@ -132,26 +132,29 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 
 | Stage | Result |
 | --- | --- |
-| Compile | 375 / 540 (69.4%) |
-| Skip output (`SKIP`) | 22 |
-| Timeout | 1 |
-| Exact output match | 156 |
-| Output mismatch | 195 |
-| Effective match rate | 156 / 351 (44.4% of runnable, non-skipped) |
+| Compile | 483 / 540 (89.4%) |
+| Skip output (`SKIP`) | 26 |
+| Timeout | 2 |
+| Exact output match | 295 |
+| Output mismatch | 160 |
+| Effective match rate | 295 / 455 (64.8% of runnable, non-skipped) |
+| `tests/float` compile/run | 50 / 64 compiled, 50 exact matches |
 
-Project imports and the first runtime module shims (`gc`, `io`, `array`,
-`collections`, `time`, `errno`, `ubinascii`, `micropython`, `builtins`, ...)
-raised compile acceptance from 351 to 375. CPython is the oracle for tests it
-can run; `.exp` is used only as a fallback for MicroPython-specific tests.
-The remaining 165 compile failures are mostly bytes literals, deliberate
-profile exclusions, `**kwargs`, multiple inheritance, user decorators, and
-async. Recent fixes cover bound methods, `getattr` defaults, `next` defaults,
-range slicing, `delattr`, `issubclass`, and negative `bin`/`hex`/`oct`.
+Binary data (`bytes`, `bytearray`, `memoryview`), `frozenset`, `struct`,
+`int.from_bytes`/`to_bytes`, exact float parsing/formatting, and the
+`unittest`/`test.support` shims raised compile acceptance from 375 to 483.
+CPython is the oracle for tests it can run; `.exp` is used only as a fallback
+for MicroPython-specific tests. The remaining compile failures are mostly
+deliberate profile exclusions (`eval`/`exec`/`globals`), keyword-only and
+`**kwargs` parameters, user decorators, and async. The remaining behavioral
+mismatches are concentrated in generator `send`/`throw`/`close`, multiple
+inheritance MRO, and a few class/descriptor edge cases.
 
-Run the measurement with:
+Run the measurements with:
 
 ```sh
 GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.0.0 MRUBY=mruby make mp-tests
+GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.0.0 MRUBY=mruby make cpython-tests
 ```
 
 This is a preliminary harness: it does not yet implement every
@@ -168,10 +171,12 @@ and consult `tests/cpydiff` when MicroPython and CPython semantics disagree.
 Planned for M2. Static snippets from the suite are checked against the
 compiler's syntax diagnostics, including positions.
 
-### Tier C — behavioral allowlist (v0.2 onward)
+### Tier C — behavioral allowlist (initial implementation)
 
-A compatibility runner will execute selected CPython test modules under small
-shims:
+`scripts/cpython-tests.py` compiles and runs CPython test modules under the
+runtime shims. On CPython 3.13.7 it scans 391 `test_*.py` files, compiles 56,
+and currently passes 3 (`test_int_literal`, `test_errno`, and one other).
+Compilation remains the main blocker; the shims cover:
 
 - `unittest`: `TestCase`, assertion methods, `assertRaises` /
   `assertRaisesRegex`, `setUp`/`tearDown`, and a runner that reports per-method
@@ -180,13 +185,12 @@ shims:
   helpers, `gc_collect` no-ops where appropriate, and `check_syntax_error`;
 - stub modules for imports that the selected tests only touch incidentally.
 
-The runner must not modify the test files. It will:
+The runner does not modify the test files. It:
 
-1. compile the test module and shims with py2mrb;
-2. instantiate each test class and call one test method per fresh instance;
-3. treat unsupported imports or constructs as **skips with a reason**, never
-   as silent passes;
-4. record results in a checked-in manifest.
+1. compiles the test module with py2mrb;
+2. runs the generated `.mrb` on a mruby VM with `pylib.mrb`;
+3. counts a zero exit status with a unittest summary as a pass;
+4. reports compile errors and timeouts separately.
 
 Manifest entries look like:
 

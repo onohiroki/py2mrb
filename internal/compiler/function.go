@@ -3,6 +3,7 @@ package compiler
 import (
 	"github.com/ludo-technologies/grove/python/ast"
 	"github.com/onohiroki/go-mrbc/bytecode"
+	"reflect"
 )
 
 func (s *scope) isSelfExpr(e ast.Expr) bool {
@@ -756,6 +757,60 @@ func collectLocalNames(body []ast.Stmt, params, globals, nonlocals map[string]bo
 		}
 		seen[name] = true
 		names = append(names, name)
+	}
+	var walkNamed func(reflect.Value)
+	var addNamedTarget func(ast.Expr)
+	addNamedTarget = func(e ast.Expr) {
+		switch t := e.(type) {
+		case *ast.Name:
+			add(t.Id)
+		case *ast.Tuple:
+			for _, item := range t.Elts {
+				addNamedTarget(item)
+			}
+		case *ast.List:
+			for _, item := range t.Elts {
+				addNamedTarget(item)
+			}
+		}
+	}
+	walkNamed = func(value reflect.Value) {
+		if !value.IsValid() {
+			return
+		}
+		if value.Kind() == reflect.Interface {
+			if value.IsNil() {
+				return
+			}
+			walkNamed(value.Elem())
+			return
+		}
+		if value.Kind() == reflect.Ptr {
+			if value.IsNil() {
+				return
+			}
+			switch value.Interface().(type) {
+			case *ast.FunctionDef, *ast.AsyncFunctionDef, *ast.Lambda, *ast.ClassDef:
+				return
+			case *ast.NamedExpr:
+				addNamedTarget(value.Interface().(*ast.NamedExpr).Target)
+			}
+			walkNamed(value.Elem())
+			return
+		}
+		switch value.Kind() {
+		case reflect.Struct:
+			for i := 0; i < value.NumField(); i++ {
+				walkNamed(value.Field(i))
+			}
+		case reflect.Slice, reflect.Array:
+			for i := 0; i < value.Len(); i++ {
+				walkNamed(value.Index(i))
+			}
+		}
+	}
+	for _, stmt := range body {
+		walkNamed(reflect.ValueOf(stmt))
 	}
 	var target func(ast.Expr)
 	target = func(e ast.Expr) {

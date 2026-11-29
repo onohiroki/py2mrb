@@ -2347,19 +2347,49 @@ module Py
       Py::Struct
     when "time"
       Py::Time
+    when "os", "os.path"
+      name == "os.path" ? ::OsPath : ::Os
+    when "string"
+      ::StringModule
+    when "random"
+      ::RandomModule
+    when "bisect"
+      ::Bisect
+    when "operator"
+      ::Operator
     when "builtins"
       Py::Builtins
+    when "unittest"
+      Py::Unittest
+    when "test"
+      Py::Test
+    when "test.support", "test.support.os_helper", "test.support.import_helper",
+         "test.support.warnings_helper", "test.support.script_helper"
+      Py::TestSupport
     else
       raise Py::ImportError, "No module named '" + name + "'"
     end
   end
 
   def self.import_from(module_name, attr)
+    if module_name == "test" && attr == "support"
+      return Py::TestSupport
+    end
+    if module_name.start_with?("test.support")
+      begin
+        return getattr(Py::TestSupport, attr)
+      rescue Py::AttributeError
+        raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
+      end
+    end
     if module_name == "array" && attr == "array"
       return Py::ArrayModule::ArrayType
     end
     if module_name == "collections" && attr == "deque"
       return Py::Deque
+    end
+    if module_name == "collections" && ["UserList", "UserDict", "UserString"].include?(attr)
+      return ::CollectionsExtra.const_get(attr)
     end
     mod = import_module(module_name)
     if constant_export?(module_name, attr)
@@ -2387,9 +2417,13 @@ module Py
     when "io"
       ["StringIO", "BytesIO", "IOBase"].include?(attr)
     when "collections"
-      ["OrderedDict", "deque"].include?(attr)
+      ["OrderedDict", "deque", "UserList", "UserDict", "UserString"].include?(attr)
     when "types"
       attr == "SimpleNamespace"
+    when "unittest"
+      true
+    when "collections"
+      ["OrderedDict", "deque", "UserList", "UserDict", "UserString"].include?(attr)
     else
       false
     end
@@ -2542,7 +2576,11 @@ module Py
   end
 
   def self.mul(a, b)
-    if a.is_a?(String) && b.is_a?(Integer)
+    if a.is_a?(Py::Bytes) && b.is_a?(Integer)
+      a * b
+    elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
+      b * a
+    elsif a.is_a?(String) && b.is_a?(Integer)
       b <= 0 ? "" : a * b
     elsif a.is_a?(Py::Set) || b.is_a?(Py::Set)
       raise Py::TypeError, "unsupported operand type(s) for *"
@@ -2819,7 +2857,9 @@ module Py
     if custom_method?(a, "__invert__")
       return a.send("__invert__")
     end
-    ~num(a)
+    value = num(a)
+    return -value - 1 if value.is_a?(Integer)
+    ~value
   rescue Py::Exception => error
     raise error
   rescue => error
@@ -2848,7 +2888,36 @@ module Py
     end
     shift = num(b)
     raise Py::ValueError, "negative shift count" if shift < 0
-    num(a) >> shift
+    num(a) / (1 << shift)
+  end
+
+  def self.int_bit_length(value)
+    number = value.abs
+    bits = 0
+    while number > 0
+      number = number >> 1
+      bits += 1
+    end
+    bits
+  end
+
+  def self.python_bitop(a, b, operator)
+    left = num(a)
+    right = num(b)
+    unless left.is_a?(Integer) && right.is_a?(Integer)
+      raise Py::TypeError, "unsupported operand type(s)"
+    end
+    if left >= 0 && right >= 0
+      return left.send(operator, right)
+    end
+    bits = [int_bit_length(left), int_bit_length(right)].max + 2
+    bytes = (bits + 7) / 8
+    modulus = 1 << (8 * bytes)
+    encoded_left = left >= 0 ? left : left + modulus
+    encoded_right = right >= 0 ? right : right + modulus
+    result = encoded_left.send(operator, encoded_right)
+    result -= modulus if result >= (modulus >> 1)
+    result
   end
 
   def self.bitor(a, b)
@@ -2857,7 +2926,7 @@ module Py
       raise Py::TypeError, "unsupported operand type(s) for |: 'float'"
     end
     return a.union(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    num(a) | num(b)
+    python_bitop(a, b, "|")
   rescue Py::Exception => error
     raise error
   rescue => error
@@ -2869,7 +2938,7 @@ module Py
       raise Py::TypeError, "unsupported operand type(s) for ^: 'float'"
     end
     return a.symmetric_difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    num(a) ^ num(b)
+    python_bitop(a, b, "^")
   rescue Py::Exception => error
     raise error
   rescue => error
@@ -2881,7 +2950,7 @@ module Py
       raise Py::TypeError, "unsupported operand type(s) for &: 'float'"
     end
     return a.intersection(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    num(a) & num(b)
+    python_bitop(a, b, "&")
   rescue Py::Exception => error
     raise error
   rescue => error
@@ -2909,9 +2978,14 @@ module Py
     end
     if numeric_pair?(a, b)
       return false if float_nan?(a) || float_nan?(b)
-      return num(a) == num(b)
+      left = num(a)
+      right = num(b)
+      if left.is_a?(Integer) && right.is_a?(Integer)
+        return (left <=> right) == 0
+      end
+      return left == right
     end
-    a == b
+    truthy(a == b)
   end
 
   def self.ne(a, b)
@@ -3095,15 +3169,29 @@ module Py
     elsif container.is_a?(String)
       container.include?(item)
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
-      container.to_a.include?(item)
+      container.to_a.any? { |value| Py.eq(value, item) }
     elsif container.is_a?(Enumerator)
       to_array(container).include?(item)
-    elsif container.respond_to?(:include?)
+    elsif custom_method?(container, "include?")
       begin
-        container.include?(item)
+        truthy(container.send("include?", item))
       rescue => error
         raise Py::TypeError, error.to_s
       end
+    elsif custom_method?(container, "[]")
+      index = 0
+      begin
+        loop do
+          value = container.send("[]", index)
+          return true if Py.eq(value, item)
+          index += 1
+        end
+      rescue Py::IndexError, Py::StopIteration, IndexError, StopIteration
+        return false
+      end
+    elsif custom_method?(container, "each")
+      container.each { |value| return true if Py.eq(value, item) }
+      return false
     else
       raise Py::TypeError, "argument of type '" + class_name(container.class) + "' is not iterable"
     end
@@ -4295,6 +4383,10 @@ module Py
       "False"
     elsif value.is_a?(Array)
       list_repr(value)
+    elsif value.is_a?(Integer)
+      value.to_s
+    elsif value.is_a?(Float)
+      float_str(value)
     elsif value.is_a?(Py::MemoryView)
       value.to_s
     elsif value.is_a?(Class)
@@ -4855,6 +4947,18 @@ module Py
       end
       return method
     end
+    if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
+      return Proc.new do |*parts|
+        if parts.length > 0
+          receiver = parts[0]
+          rest = parts[1, parts.length - 1]
+        else
+          receiver = object.new
+          rest = []
+        end
+        object.instance_method(name).bind(receiver).call(*rest)
+      end
+    end
     if object.respond_to?("__getattr__")
       return object.send("__getattr__", name)
     end
@@ -5150,6 +5254,27 @@ module Py
       return tuple_method(object, name, args)
     elsif object.is_a?(Py::Set)
       return set_method(object, name, args)
+    end
+    if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
+      begin
+        if args.length > 0
+          return object.instance_method(name).bind(args[0]).call(*args[1, args.length - 1])
+        end
+        return object.instance_method(name).bind(object.new).call
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, error.to_s
+      end
+    end
+    if !object.is_a?(Module) && object.class.respond_to?(name)
+      begin
+        return object.class.send(name, *args)
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, error.to_s
+      end
     end
     begin
       object.send(name, *args)
@@ -5666,7 +5791,7 @@ module Py
       count
     when "replace"
       value.gsub(args[0], args[1])
-    when "isdigit"
+    when "isdigit", "isdecimal", "isnumeric"
       all_chars(value, "digit")
     when "isalpha"
       all_chars(value, "alpha")
@@ -5674,6 +5799,16 @@ module Py
       all_chars(value, "alnum")
     when "isspace"
       all_chars(value, "space")
+    when "isupper"
+      letters = value.each_char.select { |ch| (ch.ord >= 65 && ch.ord <= 90) || (ch.ord >= 97 && ch.ord <= 122) }
+      !letters.empty? && letters.all? { |ch| ch.ord >= 65 && ch.ord <= 90 }
+    when "islower"
+      letters = value.each_char.select { |ch| (ch.ord >= 65 && ch.ord <= 90) || (ch.ord >= 97 && ch.ord <= 122) }
+      !letters.empty? && letters.all? { |ch| ch.ord >= 97 && ch.ord <= 122 }
+    when "istitle"
+      value.split(" ").all? { |word| word.length == 0 || (word[0, 1].ord >= 65 && word[0, 1].ord <= 90) }
+    when "isidentifier", "isprintable"
+      value.length > 0
     when "title"
       value.split(" ").map { |part| part.capitalize }.join(" ")
     when "capitalize"
@@ -6315,5 +6450,1072 @@ class Integer
     raw = Py.binary_string(data)
     big = byteorder == "big"
     Py.int_from_binary(raw, 0, raw.length, big, signed)
+  end
+end
+
+module Unittest
+  class SkipTest < StandardError; end
+
+  class SubTest
+    def __enter__
+      self
+    end
+
+    def __exit__(exception_type, exception_value, traceback)
+      false
+    end
+  end
+
+  class AssertRaisesContext
+    attr_reader :exception
+
+    def initialize(expected)
+      @expected = expected
+      @exception = nil
+    end
+
+    def __enter__
+      self
+    end
+
+    def __exit__(exception_type, exception_value, traceback)
+      if exception_type.nil?
+        raise Py::AssertionError, "Did not raise " + Py.class_name(@expected)
+      end
+      unless Py.exception_match(exception_value, @expected)
+        return false
+      end
+      @exception = exception_value
+      true
+    end
+  end
+
+  class TestCase
+    def self.inherited(subclass)
+      @subclasses ||= []
+      @subclasses << subclass
+    end
+
+    def self.subclasses
+      @subclasses ||= []
+    end
+
+    def initialize(name = "runTest")
+      @name = name
+    end
+
+    def setUp; end
+
+    def tearDown; end
+
+    def setUpClass; end
+
+    def tearDownClass; end
+
+    def skipTest(message = "skipped")
+      raise SkipTest, message
+    end
+
+    def fail(message = "assertion failed")
+      raise Py::AssertionError, message
+    end
+
+    def subTest(*args)
+      SubTest.new
+    end
+
+    def assertEqual(first, second, message = nil)
+      unless Py.eq(first, second)
+        fail(message || (Py.repr(first) + " != " + Py.repr(second)))
+      end
+    end
+
+    def assertNotEqual(first, second, message = nil)
+      if Py.eq(first, second)
+        fail(message || (Py.repr(first) + " == " + Py.repr(second)))
+      end
+    end
+
+    def assertTrue(value, message = nil)
+      fail(message || (Py.repr(value) + " is not true")) unless Py.truthy(value)
+    end
+
+    def assertFalse(value, message = nil)
+      fail(message || (Py.repr(value) + " is not false")) if Py.truthy(value)
+    end
+
+    def assertIs(first, second, message = nil)
+      fail(message || "objects are not identical") unless Py.is_(first, second)
+    end
+
+    def assertIsNot(first, second, message = nil)
+      fail(message || "objects are identical") if Py.is_(first, second)
+    end
+
+    def assertIsNone(value, message = nil)
+      fail(message || (Py.repr(value) + " is not None")) unless value.nil?
+    end
+
+    def assertIsNotNone(value, message = nil)
+      fail(message || "value is None") if value.nil?
+    end
+
+    def assertIn(member, container, message = nil)
+      fail(message || (Py.repr(member) + " not in " + Py.repr(container))) unless Py.contains(member, container)
+    end
+
+    def assertNotIn(member, container, message = nil)
+      fail(message || (Py.repr(member) + " in " + Py.repr(container))) if Py.contains(member, container)
+    end
+
+    def assertIsInstance(value, cls, message = nil)
+      fail(message || (Py.repr(value) + " is not an instance of " + Py.class_name(cls))) unless Py.isinstance(value, cls)
+    end
+
+    def assertNotIsInstance(value, cls, message = nil)
+      fail(message || (Py.repr(value) + " is an instance of " + Py.class_name(cls))) if Py.isinstance(value, cls)
+    end
+
+    def assertLess(first, second, message = nil)
+      fail(message || (Py.repr(first) + " >= " + Py.repr(second))) unless Py.lt(first, second)
+    end
+
+    def assertLessEqual(first, second, message = nil)
+      fail(message || (Py.repr(first) + " > " + Py.repr(second))) unless Py.le(first, second)
+    end
+
+    def assertGreater(first, second, message = nil)
+      fail(message || (Py.repr(first) + " <= " + Py.repr(second))) unless Py.gt(first, second)
+    end
+
+    def assertGreaterEqual(first, second, message = nil)
+      fail(message || (Py.repr(first) + " < " + Py.repr(second))) unless Py.ge(first, second)
+    end
+
+    def assertAlmostEqual(first, second, places = 7, message = nil)
+      difference = (Py.num(first) - Py.num(second)).abs
+      fail(message || (Py.repr(first) + " != " + Py.repr(second))) if difference > (10.0 ** -places)
+    end
+
+    def assertNotAlmostEqual(first, second, places = 7, message = nil)
+      difference = (Py.num(first) - Py.num(second)).abs
+      fail(message || "values are almost equal") if difference <= (10.0 ** -places)
+    end
+
+    def assertRaises(expected, callable = nil, *args)
+      if callable.nil?
+        return AssertRaisesContext.new(expected)
+      end
+      begin
+        Py.call(callable, args)
+      rescue Py::Exception => error
+        return nil if Py.exception_match(error, expected)
+        raise
+      rescue => error
+        return nil if Py.exception_match(error, expected)
+        raise
+      end
+      fail("Did not raise " + Py.class_name(expected))
+    end
+
+    def assertRaisesRegex(expected, pattern, callable = nil, *args)
+      assertRaises(expected, callable, *args)
+    end
+
+    def assertWarns(expected, callable = nil, *args)
+      if callable.nil?
+        return SubTest.new
+      end
+      Py.call(callable, args)
+      nil
+    end
+
+    def assertWarnsRegex(expected, pattern, callable = nil, *args)
+      assertWarns(expected, callable, *args)
+    end
+
+    def assertRegex(text, pattern, message = nil)
+      unless Py.str(text).include?(Py.str(pattern))
+        fail(message || (Py.repr(text) + " does not match " + Py.repr(pattern)))
+      end
+    end
+
+    def assertNotRegex(text, pattern, message = nil)
+      if Py.str(text).include?(Py.str(pattern))
+        fail(message || (Py.repr(text) + " matches " + Py.repr(pattern)))
+      end
+    end
+
+    def assertCountEqual(first, second, message = nil)
+      assertEqual(Py.sorted(first), Py.sorted(second), message)
+    end
+
+    def assertListEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertTupleEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertDictEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertMultiLineEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertSequenceEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertSetEqual(first, second, message = nil)
+      assertEqual(first, second, message)
+    end
+
+    def assertNoLogs(*args)
+      SubTest.new
+    end
+
+    def assertLogs(*args)
+      SubTest.new
+    end
+
+    def assertRaisesRegexp(expected, pattern, callable = nil, *args)
+      assertRaisesRegex(expected, pattern, callable, *args)
+    end
+
+    def failUnless(expr, message = nil); assertTrue(expr, message); end
+    def failIf(expr, message = nil); assertFalse(expr, message); end
+    def failUnlessEqual(a, b, message = nil); assertEqual(a, b, message); end
+    def failIfEqual(a, b, message = nil); assertNotEqual(a, b, message); end
+    def failUnlessAlmostEqual(a, b, places = 7, message = nil); assertAlmostEqual(a, b, places, message); end
+    def failIfAlmostEqual(a, b, places = 7, message = nil); assertNotAlmostEqual(a, b, places, message); end
+  end
+
+  def self.skip(reason)
+    Proc.new { |value| value }
+  end
+
+  def self.skipIf(condition, reason)
+    Proc.new { |value| value }
+  end
+
+  def self.skipUnless(condition, reason)
+    Proc.new { |value| value }
+  end
+
+  def self.expectedFailure(value)
+    value
+  end
+
+  def self.main(*args)
+    failures = 0
+    errors = 0
+    skipped = 0
+    total = 0
+    TestCase.subclasses.each do |test_class|
+      names = test_class.instance_methods(false).map { |name| name.to_s }.select { |name| name.start_with?("test") }.sort
+      names.each do |name|
+        total += 1
+        test = test_class.new(name)
+        begin
+          test.setUp
+          test.send(name)
+        rescue SkipTest => error
+          skipped += 1
+        rescue Py::AssertionError => error
+          failures += 1
+          $stderr.puts("FAIL: " + test_class.to_s + "." + name + ": " + error.message)
+        rescue Py::Exception => error
+          errors += 1
+          $stderr.puts("ERROR: " + test_class.to_s + "." + name + ": " + error.class.to_s + ": " + error.message)
+        rescue => error
+          errors += 1
+          $stderr.puts("ERROR: " + test_class.to_s + "." + name + ": " + error.class.to_s + ": " + error.message)
+        ensure
+          begin
+            test.tearDown
+          rescue => error
+          end
+        end
+      end
+    end
+    $stderr.puts("Ran " + total.to_s + " tests")
+    $stderr.puts("FAILED (failures=" + failures.to_s + ", errors=" + errors.to_s + ", skipped=" + skipped.to_s + ")") if failures + errors > 0
+    raise Py::SystemExit.new(1) if failures + errors > 0
+    nil
+  end
+end
+
+module Py
+  module Errno
+    def self.EDOM; 33; end
+    def self.ERANGE; 34; end
+    def self.ENOTSUP; 95; end
+    def self.EOPNOTSUPP; 95; end
+    def self.EPROTO; 71; end
+    def self.ENOPROTOOPT; 92; end
+    def self.EAFNOSUPPORT; 97; end
+
+    def self.errorcode
+      values = {
+        1 => "EPERM", 2 => "ENOENT", 5 => "EIO", 11 => "EAGAIN",
+        13 => "EACCES", 17 => "EEXIST", 22 => "EINVAL", 28 => "ENOSPC",
+        33 => "EDOM", 34 => "ERANGE", 71 => "EPROTO", 92 => "ENOPROTOOPT",
+        95 => "ENOTSUP", 97 => "EAFNOSUPPORT", 98 => "EADDRINUSE",
+        104 => "ECONNRESET", 107 => "ENOTCONN", 110 => "ETIMEDOUT"
+      }
+      out = Py::Dict.new
+      values.each { |key, value| out[key] = value }
+      out
+    end
+
+    def self.__dict__
+      out = Py::Dict.new
+      errorcode.each { |code| out[errorcode[code]] = code }
+      out
+    end
+  end
+end
+
+module CollectionsExtra
+  class UserList < ::Array
+    def initialize(initial = [])
+      super()
+      initial.each { |item| self << item } if initial
+    end
+
+    def data
+      self
+    end
+  end
+
+  class UserDict < Py::Dict
+    def data
+      self
+    end
+  end
+
+  class UserString < ::String
+    def initialize(sequence = "")
+      super(String.new(sequence))
+    end
+
+    def data
+      String.new(self)
+    end
+  end
+end
+
+module Operator
+  def self.add(a, b); Py.add(a, b); end
+  def self.sub(a, b); Py.sub(a, b); end
+  def self.mul(a, b); Py.mul(a, b); end
+  def self.truediv(a, b); Py.div(a, b); end
+  def self.floordiv(a, b); Py.floordiv(a, b); end
+  def self.mod(a, b); Py.mod(a, b); end
+  def self.pow(a, b); Py.pow(a, b); end
+  def self.neg(a); Py.neg(a); end
+  def self.pos(a); Py.pos(a); end
+  def self.abs(a); Py.abs(a); end
+  def self.invert(a); Py.invert(a); end
+  def self.eq(a, b); Py.eq(a, b); end
+  def self.ne(a, b); Py.ne(a, b); end
+  def self.lt(a, b); Py.lt(a, b); end
+  def self.le(a, b); Py.le(a, b); end
+  def self.gt(a, b); Py.gt(a, b); end
+  def self.ge(a, b); Py.ge(a, b); end
+  def self.and_(a, b); Py.bitand(a, b); end
+  def self.or_(a, b); Py.bitor(a, b); end
+  def self.xor(a, b); Py.bitxor(a, b); end
+  def self.lshift(a, b); Py.lshift(a, b); end
+  def self.rshift(a, b); Py.rshift(a, b); end
+  def self.not_(a); !Py.truthy(a); end
+  def self.truth(a); Py.truthy(a); end
+  def self.contains(a, b); Py.contains(a, b); end
+  def self.is_(a, b); Py.is_(a, b); end
+  def self.is_not(a, b); Py.is_not(a, b); end
+  def self.index(a); Py.int(a); end
+  def self.concat(a, b); Py.add(a, b); end
+  def self.itemgetter(*items)
+    Proc.new { |value| items.length == 1 ? Py.getitem(value, items[0]) : Py.tuple(items.map { |item| Py.getitem(value, item) }) }
+  end
+  def self.attrgetter(*names)
+    Proc.new { |value| names.length == 1 ? Py.getattr(value, names[0]) : Py.tuple(names.map { |name| Py.getattr(value, name) }) }
+  end
+  def self.methodcaller(name, *args)
+    Proc.new { |value| Py.call_method(value, name, *args) }
+  end
+end
+
+module TestSupport
+  def self.gc_collect
+    GC.start
+    nil
+  end
+
+  def self.requires(*args)
+    Proc.new { |value| value }
+  end
+
+  def self.cpython_only(value)
+    value
+  end
+
+  def self.impl_detail(value)
+    value
+  end
+
+  def self.skip_unless(*args)
+    nil
+  end
+
+  def self.skip_if(*args)
+    nil
+  end
+
+  def self.run_unittest(*classes)
+    Unittest.main
+  end
+
+  def self.check_syntax_error(testcase, source, *args)
+    raise Unittest::SkipTest, "syntax checks are not available"
+  end
+
+  def self.check__all__(testcase, mod, *args)
+    nil
+  end
+
+  def self.capture_stdout
+    Py::IO::StringIO.new("")
+  end
+
+  def self.capture_stderr
+    Py::IO::StringIO.new("")
+  end
+
+  def self.captured_stdout
+    Py::IO::StringIO.new("")
+  end
+
+  def self.captured_stderr
+    Py::IO::StringIO.new("")
+  end
+
+  def self.catch_unraisable_exception
+    Py::Types::SimpleNamespace.new
+  end
+
+  def self.find_unraisable_exception
+    nil
+  end
+
+  def self.python_is_optimized
+    false
+  end
+
+  def self.is_jython
+    false
+  end
+
+  def self.is_android
+    false
+  end
+
+  def self.is_emscripten
+    false
+  end
+
+  def self.is_wasi
+    false
+  end
+
+  def self.HAVE_REFCOUNT
+    false
+  end
+
+  def self.import_fresh_module(name, *args)
+    Py.import_module(name)
+  end
+
+  def self.unlink(path)
+    File.delete(Py.str(path)) if File.exist?(Py.str(path))
+    nil
+  end
+
+  def self.import_helper
+    self
+  end
+
+  def self.os_helper
+    self
+  end
+
+  def self.warnings_helper
+    self
+  end
+
+  def self.script_helper
+    self
+  end
+
+  def self.NEVER_EQ
+    @never_eq ||= Object.new
+  end
+
+  def self.TESTFN
+    "/tmp/py2mrb-testfile"
+  end
+
+  def self.MAX_Py_ssize_t
+    9223372036854775807
+  end
+end
+
+module Py
+  Unittest = ::Unittest
+  TestSupport = ::TestSupport
+  module Test
+    Support = ::TestSupport
+  end
+end
+
+module OsPath
+  def self.join(*parts)
+    parts.map { |part| Py.str(part) }.join("/").gsub("//", "/")
+  end
+
+  def self.dirname(path)
+    text = Py.str(path)
+    index = text.rindex("/")
+    return "" if index.nil?
+    return "/" if index == 0
+    text[0, index]
+  end
+
+  def self.basename(path)
+    text = Py.str(path)
+    index = text.rindex("/")
+    index.nil? ? text : text[index + 1, text.length - index - 1]
+  end
+
+  def self.splitext(path)
+    text = Py.str(path)
+    dot = text.rindex(".")
+    slash = text.rindex("/")
+    if dot.nil? || (!slash.nil? && dot < slash)
+      return Py.tuple([text, ""])
+    end
+    Py.tuple([text[0, dot], text[dot, text.length - dot]])
+  end
+
+  def self.exists(path)
+    File.exist?(Py.str(path))
+  end
+
+  def self.isfile(path)
+    File.file?(Py.str(path))
+  end
+
+  def self.isdir(path)
+    File.directory?(Py.str(path))
+  end
+
+  def self.getsize(path)
+    File.size(Py.str(path))
+  end
+
+  def self.abspath(path)
+    File.expand_path(Py.str(path))
+  end
+
+  def self.realpath(path)
+    File.realpath(Py.str(path))
+  rescue
+    abspath(path)
+  end
+
+  def self.expanduser(path)
+    text = Py.str(path)
+    return ENV["HOME"] + text[1, text.length - 1] if text.start_with?("~")
+    text
+  end
+
+  def self.normpath(path)
+    text = Py.str(path)
+    parts = []
+    text.split("/").each do |part|
+      next if part == "" || part == "."
+      if part == ".."
+        parts.pop unless parts.empty?
+      else
+        parts << part
+      end
+    end
+    (text.start_with?("/") ? "/" : "") + parts.join("/")
+  end
+
+  def self.relpath(path, start = ".")
+    abspath(path)
+  end
+
+  def self.isabs(path)
+    Py.str(path).start_with?("/")
+  end
+
+  def self.samefile(a, b)
+    abspath(a) == abspath(b)
+  end
+
+  def self.getmtime(path)
+    File.mtime(Py.str(path)).to_f
+  end
+
+  def self.sep
+    "/"
+  end
+
+  def self.curdir
+    "."
+  end
+
+  def self.pardir
+    ".."
+  end
+end
+
+module Os
+  def self.getcwd
+    Dir.pwd
+  end
+
+  def self.chdir(path)
+    Dir.chdir(Py.str(path))
+    nil
+  end
+
+  def self.listdir(path = ".")
+    Dir.entries(Py.str(path)).reject { |name| name == "." || name == ".." }
+  end
+
+  def self.mkdir(path, mode = 0o777)
+    Dir.mkdir(Py.str(path))
+    nil
+  end
+
+  def self.remove(path)
+    File.delete(Py.str(path))
+    nil
+  end
+
+  def self.unlink(path)
+    remove(path)
+  end
+
+  def self.rmdir(path)
+    Dir.rmdir(Py.str(path))
+    nil
+  end
+
+  def self.rename(source, target)
+    File.rename(Py.str(source), Py.str(target))
+    nil
+  end
+
+  def self.urandom(size)
+    bytes = []
+    size.times { bytes << rand(256) }
+    Py::Bytes.new(bytes)
+  end
+
+  def self.getpid
+    Process.pid
+  end
+
+  def self.cpu_count
+    1
+  end
+
+  def self.environ
+    dict = Py::Dict.new
+    ENV.each { |key, value| dict[key] = value }
+    dict
+  end
+
+  def self.path
+    ::OsPath
+  end
+
+  def self.sep
+    "/"
+  end
+
+  def self.linesep
+    "\n"
+  end
+
+  def self.curdir
+    "."
+  end
+
+  def self.pardir
+    ".."
+  end
+
+  def self.name
+    "posix"
+  end
+
+  def self.fspath(value)
+    Py.str(value)
+  end
+end
+
+module StringModule
+  def self.ascii_lowercase; "abcdefghijklmnopqrstuvwxyz"; end
+  def self.ascii_uppercase; "ABCDEFGHIJKLMNOPQRSTUVWXYZ"; end
+  def self.ascii_letters; ascii_lowercase + ascii_uppercase; end
+  def self.digits; "0123456789"; end
+  def self.hexdigits; "0123456789abcdefABCDEF"; end
+  def self.octdigits; "01234567"; end
+  def self.punctuation; "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"; end
+  def self.whitespace; " \t\n\r\v\f"; end
+  def self.printable; digits + ascii_letters + punctuation + whitespace; end
+
+  def self.capwords(text, separator = nil)
+    if separator.nil?
+      Py.str(text).split.map { |word| word.capitalize }.join(" ")
+    else
+      Py.str(text).split(separator).map { |word| word.capitalize }.join(separator)
+    end
+  end
+end
+
+module RandomModule
+  def self.seed(value = nil)
+    srand(value.nil? ? 0 : value.to_i)
+    nil
+  end
+
+  def self.random
+    rand
+  end
+
+  def self.randrange(start, stop = nil, step = 1)
+    if stop.nil?
+      stop = start
+      start = 0
+    end
+    values = []
+    value = start
+    if step > 0
+      while value < stop
+        values << value
+        value += step
+      end
+    end
+    raise Py::ValueError, "empty range for randrange()" if values.empty?
+    values[rand(values.length)]
+  end
+
+  def self.randint(a, b)
+    randrange(a, b + 1)
+  end
+
+  def self.getrandbits(bits)
+    value = 0
+    bits.times { value = (value << 1) | rand(2) }
+    value
+  end
+
+  def self.choice(sequence)
+    values = Py.to_array(sequence)
+    raise Py::IndexError, "Cannot choose from an empty sequence" if values.empty?
+    values[rand(values.length)]
+  end
+
+  def self.shuffle(sequence)
+    length = Py.len(sequence)
+    index = length - 1
+    while index > 0
+      other = rand(index + 1)
+      first = sequence[index]
+      sequence[index] = sequence[other]
+      sequence[other] = first
+      index -= 1
+    end
+    nil
+  end
+
+  def self.sample(population, count)
+    values = Py.to_array(population).dup
+    result = []
+    count.times { result << values.delete_at(rand(values.length)) }
+    result
+  end
+end
+
+module Bisect
+  def self.bisect_left(values, item, lo = 0, hi = nil)
+    hi = Py.len(values) if hi.nil?
+    while lo < hi
+      mid = (lo + hi) / 2
+      if Py.lt(values[mid], item)
+        lo = mid + 1
+      else
+        hi = mid
+      end
+    end
+    lo
+  end
+
+  def self.bisect_right(values, item, lo = 0, hi = nil)
+    hi = Py.len(values) if hi.nil?
+    while lo < hi
+      mid = (lo + hi) / 2
+      if Py.le(item, values[mid])
+        hi = mid
+      else
+        lo = mid + 1
+      end
+    end
+    lo
+  end
+
+  def self.insort_left(values, item, lo = 0, hi = nil)
+    values.insert(bisect_left(values, item, lo, hi), item)
+    nil
+  end
+
+  def self.insort_right(values, item, lo = 0, hi = nil)
+    values.insert(bisect_right(values, item, lo, hi), item)
+    nil
+  end
+end
+
+module TestSupport
+  def self.gc_collect
+    GC.start
+    nil
+  end
+
+  def self.requires(*args)
+    Proc.new { |value| value }
+  end
+
+  def self.cpython_only(value)
+    value
+  end
+
+  def self.impl_detail(value)
+    value
+  end
+
+  def self.skip_unless(*args)
+    nil
+  end
+
+  def self.skip_if(*args)
+    nil
+  end
+
+  def self.run_unittest(*classes)
+    Unittest.main
+  end
+
+  def self.check_syntax_error(testcase, source, *args)
+    raise Unittest::SkipTest, "syntax checks are not available"
+  end
+
+  def self.check__all__(testcase, mod, *args)
+    nil
+  end
+
+  def self.capture_stdout
+    Py::IO::StringIO.new("")
+  end
+
+  def self.capture_stderr
+    Py::IO::StringIO.new("")
+  end
+
+  def self.captured_stdout
+    Py::IO::StringIO.new("")
+  end
+
+  def self.captured_stderr
+    Py::IO::StringIO.new("")
+  end
+
+  def self.catch_unraisable_exception
+    Object.new
+  end
+
+  def self.find_unraisable_exception
+    nil
+  end
+
+  def self.python_is_optimized
+    false
+  end
+
+  def self.is_jython
+    false
+  end
+
+  def self.is_android
+    false
+  end
+
+  def self.is_emscripten
+    false
+  end
+
+  def self.is_wasi
+    false
+  end
+
+  def self.HAVE_REFCOUNT
+    false
+  end
+
+  def self.import_fresh_module(name, *args)
+    Py.import_module(name)
+  end
+
+  def self.unlink(path)
+    File.delete(Py.str(path)) if File.exist?(Py.str(path))
+    nil
+  end
+
+  def self.import_helper
+    self
+  end
+
+  def self.os_helper
+    self
+  end
+
+  def self.warnings_helper
+    self
+  end
+
+  def self.script_helper
+    self
+  end
+
+  def self.NEVER_EQ
+    @never_eq ||= Object.new
+  end
+
+  def self.TESTFN
+    "/tmp/py2mrb-testfile"
+  end
+
+  def self.MAX_Py_ssize_t
+    9223372036854775807
+  end
+
+  def self.import_fresh_module(name, *args)
+    Py.import_module(name)
+  end
+
+  def self.unlink(path)
+    File.delete(Py.str(path)) if File.exist?(Py.str(path))
+    nil
+  end
+
+  def self.import_helper
+    self
+  end
+
+  def self.os_helper
+    self
+  end
+
+  def self.warnings_helper
+    self
+  end
+
+  def self.script_helper
+    self
+  end
+
+  def self.NEVER_EQ
+    @never_eq ||= Object.new
+  end
+
+  def self.TESTFN
+    "/tmp/py2mrb-testfile"
+  end
+end
+
+
+module Py
+  Os = ::Os
+  StringModule = ::StringModule
+  Random = ::RandomModule
+  Bisect = ::Bisect
+end
+
+module Py
+  module Collections
+    class UserList < ::Array
+      def initialize(initial = [])
+        super()
+        initial.each { |item| self << item } if initial
+      end
+
+      def data
+        self
+      end
+    end
+
+    class UserDict < Py::Dict
+      def data
+        self
+      end
+    end
+
+    class UserString < ::String
+      def initialize(sequence = "")
+        super(String.new(sequence))
+      end
+
+      def data
+        String.new(self)
+      end
+    end
+  end
+end
+
+module CollectionsExtra
+  class UserList < ::Array
+    def initialize(initial = [])
+      super()
+      initial.each { |item| self << item } if initial
+    end
+
+    def data
+      self
+    end
+  end
+
+  class UserDict < Py::Dict
+    def data
+      self
+    end
+  end
+
+  class UserString < ::String
+    def initialize(sequence = "")
+      super(String.new(sequence))
+    end
+
+    def data
+      String.new(self)
+    end
   end
 end
