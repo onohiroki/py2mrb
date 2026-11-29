@@ -108,8 +108,8 @@ files), 2026-11-29:
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile as-is | 287 / 1,049 (27.4%) | unsupported decorators, relative imports, profile exclusions, keyword calls, `**kwargs`, dotted imports, async, and other gaps |
-| Tier C unittest run | 3 pass / 56 compiled (391 scanned) | `unittest` and `test.support` shims run tests; 335 files still fail to compile |
+| Compile as-is | 510 / 1,049 (48.6%) | profile exclusions, async, dotted imports, and remaining stdlib gaps |
+| Tier C unittest run | 3 pass / 162 compiled (391 scanned) | `unittest` and `test.support` shims run tests; 229 files still fail to compile |
 
 Import syntax is now accepted broadly: unknown modules compile to a runtime
 `Py.import_module`/`Py.import_from` call and raise `ImportError` at run time.
@@ -132,23 +132,23 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 
 | Stage | Result |
 | --- | --- |
-| Compile | 483 / 540 (89.4%) |
+| Compile | 500 / 540 (92.6%) |
 | Skip output (`SKIP`) | 26 |
 | Timeout | 2 |
-| Exact output match | 295 |
-| Output mismatch | 160 |
-| Effective match rate | 295 / 455 (64.8% of runnable, non-skipped) |
-| `tests/float` compile/run | 50 / 64 compiled, 50 exact matches |
+| Exact output match | 304 |
+| Output mismatch | 168 |
+| Effective match rate | 304 / 472 (64.4% of runnable, non-skipped) |
+| `tests/float` compile/run | 51 / 64 compiled, 51 exact matches |
 
 Binary data (`bytes`, `bytearray`, `memoryview`), `frozenset`, `struct`,
-`int.from_bytes`/`to_bytes`, exact float parsing/formatting, and the
-`unittest`/`test.support` shims raised compile acceptance from 375 to 483.
+`int.from_bytes`/`to_bytes`, exact float parsing/formatting, keyword
+arguments, decorators, relative imports, and the `unittest`/`test.support`
+shims raised compile acceptance from 375 to 500.
 CPython is the oracle for tests it can run; `.exp` is used only as a fallback
-for MicroPython-specific tests. The remaining compile failures are mostly
-deliberate profile exclusions (`eval`/`exec`/`globals`), keyword-only and
-`**kwargs` parameters, user decorators, and async. The remaining behavioral
-mismatches are concentrated in generator `send`/`throw`/`close`, multiple
-inheritance MRO, and a few class/descriptor edge cases.
+for MicroPython-specific tests. The remaining compile failures are mostly deliberate profile exclusions
+(`eval`/`exec`/`globals`) and async. The remaining behavioral mismatches are
+concentrated in generator `throw`/`finally` semantics, multiple-inheritance
+MRO, descriptors, and a few class edge cases.
 
 Run the measurements with:
 
@@ -174,7 +174,7 @@ compiler's syntax diagnostics, including positions.
 ### Tier C — behavioral allowlist (initial implementation)
 
 `scripts/cpython-tests.py` compiles and runs CPython test modules under the
-runtime shims. On CPython 3.13.7 it scans 391 `test_*.py` files, compiles 56,
+runtime shims. On CPython 3.13.7 it scans 391 `test_*.py` files, compiles 162,
 and currently passes 3 (`test_int_literal`, `test_errno`, and one other).
 Compilation remains the main blocker; the shims cover:
 

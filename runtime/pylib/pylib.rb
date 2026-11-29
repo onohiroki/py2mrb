@@ -2354,6 +2354,9 @@ module Py
     if PyHostBridge.registered?(name)
       return PyHostBridge.module(name)
     end
+    unless PyHostBridge.module_allowed?(name)
+      raise Py::ImportError, "No module named '" + name + "'"
+    end
     case name
     when "math"
       Py::Math
@@ -4930,6 +4933,12 @@ module Py
   end
 
   def self.raise_(exception)
+    if exception.is_a?(Py::BaseException)
+      if exception.py_context.nil?
+        exception.py_context = PyCall.current_exception
+      end
+      raise exception
+    end
     if exception.is_a?(Class) || exception.is_a?(Exception)
       raise exception
     end
@@ -4982,6 +4991,9 @@ module Py
   end
 
   def self.getattr_required(object, name)
+    if object.is_a?(PyHostBridge::HostModule)
+      return object.lookup(name)
+    end
     if object.is_a?(Py::BaseException)
       if name == "args"
         return Py.tuple(object.py_args)
@@ -5044,6 +5056,14 @@ module Py
         return object.send(name)
       end
       return method
+    end
+    if object.is_a?(PyHostBridge::HostModule)
+      attribute = object.lookup(name)
+      return PyCall.call(attribute, args, Py::Dict.new)
+    end
+    if object.respond_to?("__getattr__")
+      attribute = object.send("__getattr__", name)
+      return PyCall.call(attribute, args, Py::Dict.new)
     end
     if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
       return Proc.new do |*parts|
@@ -5436,6 +5456,14 @@ module Py
       return tuple_method(object, name, args)
     elsif object.is_a?(Py::Set)
       return set_method(object, name, args)
+    end
+    if object.is_a?(PyHostBridge::HostModule)
+      attribute = object.lookup(name)
+      return PyCall.call(attribute, args, Py::Dict.new)
+    end
+    if object.respond_to?("__getattr__")
+      attribute = object.send("__getattr__", name)
+      return PyCall.call(attribute, args, Py::Dict.new)
     end
     if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
       begin
@@ -7868,11 +7896,15 @@ module PyHostBridge
       @values = values
     end
 
-    def __getattr__(name)
+    def lookup(name)
       if @values.key?(name)
         return @values[name]
       end
       raise Py::AttributeError, "module '" + @name + "' has no attribute '" + name.to_s + "'"
+    end
+
+    def __getattr__(name)
+      lookup(name)
     end
 
     def __setattr__(name, value)
@@ -7892,16 +7924,64 @@ module PyHostBridge
     end
   end
 
+  class HostFunction
+    def initialize(function)
+      @function = function
+    end
+
+    def call(*args)
+      kwargs = Py::Dict.new
+      if !args.empty? && args[args.length - 1].is_a?(PyCall::Kwargs)
+        kwargs = args.pop.pairs
+      end
+      begin
+        if kwargs.length == 0
+          @function.call(*args)
+        else
+          @function.call(*(args + [kwargs]))
+        end
+      rescue Py::BaseException => error
+        raise error
+      rescue => error
+        raise Py::RuntimeError, error.message
+      end
+    end
+  end
+
   def self.registered?(name)
     modules.key?(name)
+  end
+
+  def self.module_allowed?(name)
+    allowed = allowed_modules
+    return true if allowed.nil?
+    return true if allowed.include?(name)
+    root = name.split(".")[0]
+    allowed.include?(root)
+  end
+
+  def self.set_allowed_modules(names)
+    @allowed_modules = names.nil? ? nil : Py.to_array(names).map { |name| Py.str(name) }
+    nil
+  end
+
+  def self.allowed_modules
+    @allowed_modules
   end
 
   def self.register(name, values)
     dict = Py::Dict.new
     if values.is_a?(Py::Dict)
-      values.each { |key| dict[key] = values[key] }
+      values.each do |key|
+        value = values[key]
+        value = HostFunction.new(value) if value.is_a?(Proc) || value.is_a?(Method)
+        dict[key] = value
+      end
     elsif values.is_a?(Hash)
-      values.each { |key, value| dict[key.to_s] = value }
+      values.each do |key, value|
+        value = HostFunction.new(value) if value.is_a?(Proc) || value.is_a?(Method)
+        dict[key.to_s] = value
+      end
     else
       raise Py::TypeError, "host module must be a mapping"
     end
@@ -8082,6 +8162,24 @@ module PyCall
 
   def self.apply(decorator, value)
     call(decorator, [value], Py::Dict.new)
+  end
+
+  def self.push_exception(exception)
+    exception_stack << exception
+    nil
+  end
+
+  def self.pop_exception
+    exception_stack.pop
+    nil
+  end
+
+  def self.current_exception
+    exception_stack.empty? ? nil : exception_stack[exception_stack.length - 1]
+  end
+
+  def self.exception_stack
+    @exception_stack ||= []
   end
 
   def self.raise_from(exception, cause)

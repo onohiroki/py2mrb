@@ -19,8 +19,9 @@
 > RITE 04.00 へコンパイルし、`go-mrbvm` と mruby 4.0.0 の両方で実行できます。
 > コーパステスト、CPython パースゲート、MicroPython テストのベースラインを
 > 備えています。ジェネレータ、基本的な `match`、プロジェクト内 import、
-> バイナリデータ（`bytes`/`bytearray`/`memoryview`）は実装済みです。
-> `**kwargs`、多重継承の完全な MRO、複素数、標準ライブラリ全体はまだ対象外です。
+> バイナリデータ（`bytes`/`bytearray`/`memoryview`）、キーワード引数、
+> デコレータ、相対 import、ホストモジュールブリッジは実装済みです。
+> 多重継承の完全な MRO、複素数、async、標準ライブラリ全体はまだ対象外です。
 
 ## 目的
 
@@ -254,6 +255,7 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 - [Python → mruby 意味論](docs/semantics.md)（英語）
 - [ロードマップ](docs/roadmap.md)（英語）
 - [テスト方針](docs/testing.md)（英語）
+- [組み込みとホストモジュール](docs/embedding.md)（英語）
 - [ADR 0001: Python フロントエンド（置換済み）](docs/adr/0001-python-frontend.md)（英語）
 - [ADR 0002: grove による純 Go フロントエンド](docs/adr/0002-pure-go-frontend.md)（英語）
 - [実装計画](docs/implementation-plan.ja.md)（日本語）

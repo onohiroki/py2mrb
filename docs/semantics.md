@@ -24,9 +24,10 @@ Items marked *deferred* are rejected at compile time in v0.1.
 Implementation status: the core semantics below for expressions, control flow,
 functions, closures, classes, exceptions, `with`, comprehensions, generators,
 basic `match`, and the builtin subset are implemented and run on both VMs.
-Generator `send`/`throw`/`close`, advanced `match` patterns, `**kwargs`,
-keyword-only parameters, and full multiple-inheritance MRO are deferred.
-Project imports are implemented.
+Generator `throw`/`finally` semantics, advanced `match` patterns, and full
+multiple-inheritance MRO are deferred. Keyword arguments, keyword-only
+parameters, `**kwargs`, decorators, relative imports, and project imports are
+implemented.
 
 ## 1. Compilation model
 
@@ -406,8 +407,10 @@ differ from CPython. `frozenset` is implemented as an immutable set.
   class after the body completes.
 - Decorators are applied bottom-up after the function or class object is
   created.
-- `@staticmethod`, `@classmethod`, and `@property` are recognized; other
-  decorators are deferred beyond v0.1.
+- `@staticmethod`, `@classmethod`, and `@property` are recognized. Arbitrary
+  function and class decorators are applied bottom-up; arbitrary method
+  decorators are accepted but not applied except for property
+  getter/setter/deleter forms.
 - Docstrings are not stored in `__doc__` in v0.1.
 - `global` and `nonlocal` declarations affect binding resolution and emit no
   code.
@@ -501,7 +504,9 @@ executed.
 - Unknown modules compile to `Py.import_module` / `Py.import_from` and raise
   `ImportError` at run time, so feature checks such as
   `try: import unicodedata` can work.
-- `__import__`, `importlib`, string-computed imports, and relative imports are
+- Relative `from .module import name` and `from . import submodule` are
+  resolved against the importing module's package. `__import__`,
+  `importlib`, string-computed imports, and `from ... import *` remain
   deferred.
 - `if __name__ == "__main__":` works by setting the entry module's `__name__`
   to `"__main__"` and imported modules' names to their dotted names.
@@ -579,7 +584,9 @@ metadata:
 8. Unicode case mapping and float formatting may differ in edge cases.
 9. Recursion depth, memory limits, and integer-to-string conversion limits
    are imposed by the VM, not by CPython's defaults.
-10. Exception chaining (`__cause__`, `__context__`) is not populated.
+10. `__cause__` and `__context__` are populated for explicit `raise ... from`
+    and for raises inside an `except` handler; traceback formatting and
+    `__traceback__` are still limited.
 11. `sys.exit` and `open` are mediated by the VM's sandbox.
 12. Multiple-inheritance MRO beyond the first base, metaclasses,
     descriptors, and `__slots__` are not supported.
@@ -595,16 +602,15 @@ The compiler rejects these with a located "unsupported" error in v0.1:
 - third-party packages, C extensions, and network or subprocess access
 - Python 3.14-only syntax: t-strings and PEP 758 parenthesis-free `except`
   tuples (parser limitation)
-- metaclasses (`metaclass=`), descriptors, `__getattr__`/`__setattr__`
-  custom behavior, `__slots__`
+- metaclasses (`metaclass=`), descriptors, and `__slots__`
 - multiple-inheritance MRO beyond the first base, and C3 linearization
-- decorators other than `staticmethod`, `classmethod`, and `property`
+- arbitrary method decorators other than property getter/setter/deleter
 - `except*` and exception groups
 - match rest patterns, mapping rest patterns, and positional class patterns
-- `bytes`, `bytearray`, `memoryview`, `complex`, `frozenset`
-- generator `send`/`throw`/`close`
-- `pickle`, `gc`, `weakref`, `ctypes`
-- the standard library outside the v0.1 list
+- `complex`
+- generator `throw`, generator `finally` cleanup on `close`, and `yield from`
+  delegation edge cases
+- `pickle`, `weakref`, `ctypes`, and most modules outside the runtime shim list
 
 ## 18. Test obligations
 

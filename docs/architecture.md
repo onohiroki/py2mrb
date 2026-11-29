@@ -468,10 +468,9 @@ CPython is not embedded, but its test suite is a first-class reference:
 - **Syntax corpus:** static `check_syntax_error` snippets from CPython tests
   must be rejected at the same position. Planned in M2.
 - **Behavioral corpus:** selected CPython test modules run under runtime
-  `unittest` / `test.support` shims (`make cpython-tests`). The initial
-  harness compiles 56 of 391 `test_*.py` files and runs three to completion;
-  the rest need decorators, keyword-only parameters, or more of the standard
-  library.
+  `unittest` / `test.support` shims (`make cpython-tests`). The harness
+  compiles 162 of 391 `test_*.py` files and runs three to completion; the rest
+  need more stdlib modules or CPython-internal features.
 
 [Testing](testing.md) describes the harness and manifests.
 

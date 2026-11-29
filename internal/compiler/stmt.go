@@ -640,12 +640,16 @@ func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label) {
 		}
 
 		s.asm.bind(bodyLabel)
+		pushOut := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "push_exception", []int{exc}, pushOut)
 		if handler.Name != "" {
 			c.assignTarget(s, &ast.Name{Base: handler.Base, Id: handler.Name}, exc, false)
 		}
 		for _, stmt := range handler.Body {
 			c.compileStmt(s, stmt)
 		}
+		popOut := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "pop_exception", []int{}, popOut)
 		s.asm.jmp(after)
 		s.asm.bind(nextLabel)
 		s.sp = sp0

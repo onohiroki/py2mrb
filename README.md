@@ -21,8 +21,9 @@ no Ruby source is generated in the normal pipeline.
 > `go-mrbvm` and mruby 4.0.0. The repository includes a conformance corpus, a
 > CPython parse gate, a MicroPython test-suite baseline, and an initial CPython
 > unittest runner. Generators, basic `match`, project imports, and binary data
-> (`bytes`/`bytearray`/`memoryview`) are implemented; `**kwargs`, full multiple
-> inheritance MRO, complex numbers, and the wider standard library are still
+> (`bytes`/`bytearray`/`memoryview`), keyword arguments, decorators, relative
+> imports, and a host-module bridge are implemented; full multiple-inheritance
+> MRO, complex numbers, async, and the wider standard library are still
 > deferred.
 
 ## Why
@@ -170,22 +171,21 @@ The current compiler implements:
 | --- | --- |
 | Expressions | literals, names, arithmetic, comparisons, boolean operators, calls, attributes, subscripts, slicing, f-strings |
 | Statements | assignment (including unpacking and augmented assignment), `if`/`elif`/`else`, `while`, `for`, `for`/`else`, `while`/`else`, `break`, `continue`, `pass`, `del`, `assert` |
-| Functions | `def`, positional/default/`*args` parameters, keyword calls to statically known functions, `return`, recursion, closures, `nonlocal`, `lambda` |
+| Functions | `def`, positional/default/`*args`/keyword-only/`**kwargs` parameters, `*args`/`**kwargs` calls, `return`, recursion, closures, `nonlocal`, `lambda` |
 | Data | arbitrary-precision `int`, `float`, `bool`, `None`, `str`, `bytes`, `bytearray`, `memoryview`, `list`, `tuple`, `dict`, `set`, `frozenset`, slicing, list/dict/set comprehensions |
 | Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods, `super()` for the current method |
-| Decorators | `@staticmethod`, `@classmethod`, `@property` |
+| Decorators | arbitrary function/class decorators, `@staticmethod`, `@classmethod`, `@property` (getter/setter/deleter) |
 | Context managers | `with`, `__enter__`, `__exit__`, exception suppression |
 | Exceptions | `try`/`except`/`else`/`finally`, `raise`, built-in exception hierarchy |
 | Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |
 | Generators | generator functions with `yield`/`yield from`; generator expressions are eager iterators |
 | Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
-| Modules | project modules with `import`/`from ... import` (packages and aliases), `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `unittest`, `test.support`, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
+| Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
-Deferred: generator `send`/`throw`/`close`, `**kwargs` and keyword-only
-parameters, match rest/positional-class patterns, multiple-inheritance MRO
-beyond the first base, relative imports, `import *`, complex numbers, async,
-threads, and most of the standard library.
+Deferred: generator `throw`/`finally` semantics, match rest/positional-class
+patterns, multiple-inheritance MRO beyond the first base, `import *`, complex
+numbers, async, threads, and most of the standard library.
 
 Known divergences include CPython's 17-digit shortest float repr (the runtime
 uses the VM's shorter representation), printed forms of iterator objects
@@ -309,6 +309,7 @@ py2mrb/
 - [Python to mruby semantics](docs/semantics.md)
 - [Roadmap](docs/roadmap.md)
 - [Testing](docs/testing.md)
+- [Embedding and host modules](docs/embedding.md)
 - [ADR 0001: Python frontend (superseded)](docs/adr/0001-python-frontend.md)
 - [ADR 0002: Pure-Go frontend with grove](docs/adr/0002-pure-go-frontend.md)
 - [Implementation plan (Japanese)](docs/implementation-plan.ja.md)

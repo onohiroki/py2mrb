@@ -1,0 +1,18 @@
+# Embedding py2mrb
+
+The host application registers Python-visible modules before executing the
+compiled macro. The runtime bridge is intentionally small:
+
+- functions are Ruby `Proc`/`Method` values;
+- keyword arguments arrive as a `Py::Dict` in the last positional slot;
+- host exceptions become `RuntimeError` unless they are already py2mrb
+  exceptions;
+- `PyHostBridge.set_allowed_modules` restricts imports to an allowlist.
+
+```sh
+../../bin/py2mrb -o /tmp/app.mrb app.py
+mruby -r ../../runtime/pylib/pylib.mrb -r host.rb /tmp/app.mrb
+```
+
+A Go embedding performs the same registration from its VM setup hook and can
+read `PyHostBridge` through the VM's constant/method API.
