@@ -174,7 +174,7 @@ The current compiler implements:
 | Functions | `def`, positional/default/`*args`/keyword-only/`**kwargs` parameters, `*args`/`**kwargs` calls, `return`, recursion, closures, `nonlocal`, `lambda` |
 | Data | arbitrary-precision `int`, `float`, `bool`, `None`, `str`, `bytes`, `bytearray`, `memoryview`, `list`, `tuple`, `dict`, `set`, `frozenset`, slicing, list/dict/set comprehensions |
 | Objects | classes, single inheritance, instance/class attributes, methods, `__init__` and common dunder methods, `super()` for the current method |
-| Decorators | arbitrary function/class decorators, `@staticmethod`, `@classmethod`, `@property` (getter/setter/deleter) |
+| Decorators | arbitrary function/class/method decorators, `@staticmethod`, `@classmethod`, `@property` (getter/setter/deleter) |
 | Context managers | `with`, `__enter__`, `__exit__`, exception suppression |
 | Exceptions | `try`/`except`/`else`/`finally`, `raise`, built-in exception hierarchy |
 | Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |

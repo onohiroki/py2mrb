@@ -8430,6 +8430,19 @@ module PyCall
     PropertyObject.new(getter, setter, deleter, doc)
   end
 
+  def self.unbound_method(klass, name)
+    Proc.new do |receiver, *args|
+      klass.instance_method(name).bind(receiver).call(*args)
+    end
+  end
+
+  def self.define_decorated(klass, name, callable)
+    klass.send(:define_method, name.to_sym) do |*args|
+      PyCall.call(callable, [self] + args, Py::Dict.new)
+    end
+    nil
+  end
+
   def self.apply(decorator, value)
     call(decorator, [value], Py::Dict.new)
   end

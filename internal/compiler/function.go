@@ -24,6 +24,7 @@ func functionParams(args *ast.Arguments) (params []*ast.Arg, defaults []ast.Expr
 func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inClass bool) {
 	decorator := ""
 	var decorators []ast.Expr
+	var methodDecorators []ast.Expr
 	for _, item := range def.DecoratorList {
 		if isIgnoredDecorator(item) {
 			continue
@@ -49,7 +50,7 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 					continue
 				}
 			}
-			// Other method decorators are accepted but not applied.
+			methodDecorators = append(methodDecorators, item)
 			continue
 		}
 		decorators = append(decorators, item)
@@ -84,6 +85,9 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 		return
 	}
 	funcSym := rubyName(def.Name)
+	if inClass && decorator == "" && len(methodDecorators) > 0 {
+		funcSym = "__py_deco_" + funcSym
+	}
 	if decorator == "property" {
 		funcSym = "__py_property_" + funcSym
 	} else if strings.HasPrefix(decorator, "property_set:") {
@@ -97,6 +101,19 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 		funcSym = parent.funcName(def.Name)
 	}
 	parent.emit(bytecode.OpTDEF, uint32(base), parent.sym(funcSym), uint32(index))
+	if inClass && decorator == "" && len(methodDecorators) > 0 {
+		selfReg := parent.alloc(1)
+		parent.emit(bytecode.OpLOADSELF, uint32(selfReg))
+		hiddenName := parent.alloc(1)
+		c.compileStringLiteral(parent, hiddenName, funcSym)
+		callable := parent.alloc(1)
+		c.emitModuleCall(parent, "PyCall", "unbound_method", []int{selfReg, hiddenName}, callable)
+		c.applyDecorators(parent, methodDecorators, callable)
+		publicName := parent.alloc(1)
+		c.compileStringLiteral(parent, publicName, rubyName(def.Name))
+		out := parent.alloc(1)
+		c.emitModuleCall(parent, "PyCall", "define_decorated", []int{selfReg, publicName, callable}, out)
+	}
 	if !inClass {
 		methodReg := parent.alloc(2)
 		parent.emit(bytecode.OpLOADSELF, uint32(methodReg))

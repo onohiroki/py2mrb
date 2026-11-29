@@ -408,9 +408,10 @@ differ from CPython. `frozenset` is implemented as an immutable set.
 - Decorators are applied bottom-up after the function or class object is
   created.
 - `@staticmethod`, `@classmethod`, and `@property` are recognized. Arbitrary
-  function and class decorators are applied bottom-up; arbitrary method
-  decorators are accepted but not applied except for property
-  getter/setter/deleter forms.
+  function, class, and method decorators are applied bottom-up. Decorated
+  methods are installed as Ruby instance methods so inheritance and bound
+  calls continue to work; property getter/setter/deleter forms use the
+  dedicated property path.
 - Docstrings are not stored in `__doc__` in v0.1.
 - `global` and `nonlocal` declarations affect binding resolution and emit no
   code.
@@ -604,7 +605,6 @@ The compiler rejects these with a located "unsupported" error in v0.1:
   tuples (parser limitation)
 - metaclasses (`metaclass=`), descriptors, and `__slots__`
 - multiple-inheritance MRO beyond the first base, and C3 linearization
-- arbitrary method decorators other than property getter/setter/deleter
 - `except*` and exception groups
 - match rest patterns, mapping rest patterns, and positional class patterns
 - `complex`
