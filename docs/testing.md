@@ -133,17 +133,26 @@ using `py2mrb` plus mruby 4.0.0 and comparing exact stdout, gave:
 | Stage | Result |
 | --- | --- |
 | Compile | 375 / 540 (69.4%) |
-| Skip output (`SKIP`) | 8 |
+| Skip output (`SKIP`) | 22 |
 | Timeout | 1 |
-| Exact output match | 150 |
-| Output mismatch | 216 |
-| Effective match rate | 150 / 366 (41.0% of runnable, non-skipped) |
+| Exact output match | 156 |
+| Output mismatch | 195 |
+| Effective match rate | 156 / 351 (44.4% of runnable, non-skipped) |
 
 Project imports and the first runtime module shims (`gc`, `io`, `array`,
 `collections`, `time`, `errno`, `ubinascii`, `micropython`, `builtins`, ...)
-raised compile acceptance from 351 to 375. The remaining 165 compile failures
-are mostly bytes literals, deliberate profile exclusions, `**kwargs`,
-multiple inheritance, user decorators, and async.
+raised compile acceptance from 351 to 375. CPython is the oracle for tests it
+can run; `.exp` is used only as a fallback for MicroPython-specific tests.
+The remaining 165 compile failures are mostly bytes literals, deliberate
+profile exclusions, `**kwargs`, multiple inheritance, user decorators, and
+async. Recent fixes cover bound methods, `getattr` defaults, `next` defaults,
+range slicing, `delattr`, `issubclass`, and negative `bin`/`hex`/`oct`.
+
+Run the measurement with:
+
+```sh
+GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.0.0 MRUBY=mruby make mp-tests
+```
 
 This is a preliminary harness: it does not yet implement every
 `run-tests.py` feature check, `.exp` regex substitution, or skip manifest.

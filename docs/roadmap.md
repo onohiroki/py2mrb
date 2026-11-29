@@ -120,7 +120,7 @@ Work:
 
 - classes, single inheritance, `super()`, instance and class attributes;
 - `__init__` and the dunder table in [semantics.md](semantics.md) §1.4;
-- `Py.construct`, `Py.getattr`, `Py.setattr`, `Py::BoundMethod`;
+- `Py.construct`, `Py.getattr`, `Py.setattr`, a Ruby `Method`;
 - class attribute analysis and the dynamic-attribute fallback;
 - exception hierarchy, `raise`, `try`/`except`/`else`/`finally`, `assert`;
 - `with`, `__enter__`/`__exit__`, exception suppression, nested items;

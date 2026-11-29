@@ -6,7 +6,7 @@ GOMRUBY ?= gomruby
 MRUBY ?=
 BINARY ?= bin/py2mrb
 
-.PHONY: build test pylib corpus verify cpython-parse fmt vet check clean
+.PHONY: build test pylib corpus verify cpython-parse mp-tests fmt vet check clean
 
 build:
 	$(GO) build -o $(BINARY) ./cmd/py2mrb
@@ -30,6 +30,10 @@ verify: build pylib
 # Parse the pinned CPython 3.13 test suite with the pure-Go frontend.
 cpython-parse:
 	./scripts/cpython-parse.sh
+
+# Measure the pinned MicroPython tests/basics corpus (CPython-first oracle).
+mp-tests: build pylib
+	./scripts/mp-tests.sh
 
 fmt:
 	gofmt -w $$(find . -name '*.go' -not -path './.git/*' -not -path './third_party/*')

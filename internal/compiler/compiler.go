@@ -277,7 +277,7 @@ var builtins = map[string]bool{
 	"abs": true, "all": true, "any": true, "bin": true, "bool": true,
 	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
 	"enumerate": true, "filter": true, "float": true, "format": true,
-	"getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
+	"delattr": true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
 	"input": true, "int": true, "isinstance": true, "issubclass": true,
 	"iter": true, "len": true, "list": true, "map": true, "max": true,
 	"min": true, "next": true, "object": true, "oct": true, "open": true,

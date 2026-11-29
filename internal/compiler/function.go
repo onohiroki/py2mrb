@@ -62,12 +62,19 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 		return
 	}
 	base := parent.alloc(1)
+	methodName := rubyName(def.Name)
+	if decorator == "property" {
+		methodName = "__py_property_" + methodName
+	}
 	if asStatic || asClass {
 		parent.emit(bytecode.OpLOADSELF, uint32(base))
-		parent.emit(bytecode.OpSDEF, uint32(base), parent.sym(rubyName(def.Name)), uint32(index))
+		parent.emit(bytecode.OpSDEF, uint32(base), parent.sym(methodName), uint32(index))
 		return
 	}
 	funcSym := rubyName(def.Name)
+	if decorator == "property" {
+		funcSym = "__py_property_" + funcSym
+	}
 	if !inClass {
 		funcSym = parent.funcName(def.Name)
 	}

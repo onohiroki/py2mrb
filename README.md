@@ -332,6 +332,7 @@ make check          # gofmt, go vet, go test
 make pylib          # build runtime/pylib/pylib.mrb (needs gomrbc)
 make verify         # compile one program and run it on mruby (and go-mrbvm)
 make corpus         # compile and run testdata/programs on go-mrbvm
+make mp-tests       # measure MicroPython tests/basics (downloads v1.24.1)
 make cpython-parse  # download CPython 3.13.7 and parse its test suite
 ```
 

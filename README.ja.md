@@ -278,6 +278,7 @@ make check          # gofmt、go vet、go test
 make pylib          # pylib.mrb をビルド（gomrbc が必要）
 make verify         # 1 本のプログラムをコンパイルして mruby／go-mrbvm で実行
 make corpus         # コーパスを go-mrbvm で実行
+make mp-tests       # MicroPython tests/basics を計測（v1.24.1 を取得）
 make cpython-parse  # CPython 3.13.7 を取得し、テストスイートをパース
 ```
 

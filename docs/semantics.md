@@ -54,7 +54,8 @@ top-level name in this set is rejected.
 
 ### 1.2 Functions and callables
 
-- A top-level function becomes a singleton method on its module object.
+- A top-level function becomes a prefixed method on `Object` (entry functions
+  keep their Python name).
 - A nested function or `lambda` becomes a Ruby `Proc` that closes over the
   enclosing function's locals.
 - A function value is a Ruby `Method` or `Proc`; both are accepted by
@@ -127,9 +128,9 @@ analyzer records which ones a class defines; `Py` helpers dispatch to them.
 | `set` | `Py::Set` | Python key normalization; iteration order unspecified |
 | `range` | `Py::Range` | `start`, `stop`, `step`; enumerable |
 | function | `Method` or `Proc` | see §1.2 |
-| bound method | `Py::BoundMethod` | `obj.method` as a value |
+| bound method | a Ruby `Method` | `obj.method` as a value |
 | class | Ruby `Class` | `Py.construct` handles construction |
-| module | `Py::Module` | generated `PyMod_*` object |
+| module | runtime module object | `Py::Math`, `Py::Sys`, ...; project modules are compile-time namespaces |
 | iterator | `Enumerator` | `Py.iter` normalizes user iterators |
 | generator | `Enumerator` | body compiled as an enumerator block |
 | exception | `Py::BaseException` instance | see §12 |
@@ -372,7 +373,7 @@ differ from CPython. `frozenset` is deferred.
 - Keyword evaluation keeps source order in the keyword container.
 - Calling a non-callable raises `TypeError`.
 - Calling a class constructs an instance through `Py.construct`.
-- `obj.method` without a call produces `Py::BoundMethod`, preserving the
+- `obj.method` without a call produces a Ruby `Method`, preserving the
   receiver when called later.
 
 ## 10. Statements (M1–M4)

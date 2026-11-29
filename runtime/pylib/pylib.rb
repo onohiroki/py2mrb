@@ -352,6 +352,18 @@ module Py
       end
     end
 
+    def first
+      @first
+    end
+
+    def last
+      @last
+    end
+
+    def step
+      @step
+    end
+
     def [](index)
       index += length if index < 0
       return nil if index < 0 || index >= length
@@ -1354,6 +1366,9 @@ module Py
     if module_name == "array" && attr == "array"
       return Py::ArrayModule::ArrayType
     end
+    if module_name == "collections" && attr == "deque"
+      return Py::Deque
+    end
     mod = import_module(module_name)
     if constant_export?(module_name, attr)
       begin
@@ -1496,6 +1511,10 @@ module Py
 
   def self.neg(a)
     -num(a)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, error.to_s
   end
 
   def self.pos(a)
@@ -1730,7 +1749,34 @@ module Py
     Py::Slice.new(start, stop, step)
   end
 
+  def self.slice_range(value, sl)
+    n = value.length
+    step = sl.step.nil? ? 1 : sl.step
+    raise Py::ValueError, "slice step cannot be zero" if step == 0
+    if step > 0
+      start = sl.start.nil? ? 0 : sl.start
+      stop = sl.stop.nil? ? n : sl.stop
+      start += n if start < 0
+      stop += n if stop < 0
+      start = 0 if start < 0
+      stop = 0 if stop < 0
+      start = n if start > n
+      stop = n if stop > n
+    else
+      start = sl.start.nil? ? n - 1 : sl.start
+      stop = sl.stop.nil? ? -1 : sl.stop
+      start += n if start < 0
+      stop += n if stop < 0 && !sl.stop.nil?
+      start = n - 1 if start >= n
+      start = -1 if start < -1
+    end
+    Py::Range.new(value.first + start * value.step,
+                  value.first + stop * value.step,
+                  value.step * step)
+  end
+
   def self.getslice(value, sl)
+    return slice_range(value, sl) if value.is_a?(Py::Range)
     length = len(value)
     step = sl.step.nil? ? 1 : sl.step
     raise Py::ValueError, "slice step cannot be zero" if step == 0
@@ -1784,8 +1830,17 @@ module Py
     if value.is_a?(Py::Set)
       raise Py::TypeError, "'Py::Set' object is not subscriptable"
     end
-    if value.is_a?(Array) || value.is_a?(Py::Tuple) ||
-       value.is_a?(Py::Range)
+    if value.is_a?(Py::Range)
+      if index.is_a?(Py::Slice)
+        return slice_range(value, index)
+      end
+      length = value.length
+      real = index
+      real += length if real < 0
+      raise Py::IndexError, "range object index out of range" if real < 0 || real >= length
+      return value.first + real * value.step
+    end
+    if value.is_a?(Array) || value.is_a?(Py::Tuple)
       length = value.length
       real = index
       real += length if real < 0
@@ -1875,6 +1930,7 @@ module Py
     elsif c.nil?
       return Py::Range.new(a, b, 1)
     else
+      raise Py::ValueError, "range() arg 3 must not be zero" if c == 0
       return Py::Range.new(a, b, c)
     end
   end
@@ -2164,21 +2220,30 @@ module Py
   def self.getattr(object, name, *default)
     begin
       getattr_required(object, name)
-    rescue Py::AttributeError
+    rescue Py::AttributeError => error
       return default[0] unless default.empty?
-      raise
+      raise error
     end
   end
 
   def self.getattr_required(object, name)
+    if !object.is_a?(Module)
+      deleted = ("@__py_deleted_" + name).to_sym
+      raise Py::AttributeError, "attribute '" + name + "' was deleted" if object.instance_variable_defined?(deleted)
+      property = "__py_property_" + name
+      return object.send(property) if object.respond_to?(property)
+    end
     variable = ("@" + name).to_sym
     if !object.is_a?(Module) && object.instance_variable_defined?(variable)
       return object.instance_variable_get(variable)
     end
     if object.respond_to?(name)
       method = object.method(name)
-      return method if method.arity != 0
-      return object.send(name)
+      if object.is_a?(Module)
+        return method if method.arity != 0
+        return object.send(name)
+      end
+      return method
     end
     if object.respond_to?("__getattr__")
       return object.send("__getattr__", name)
@@ -2220,6 +2285,13 @@ module Py
   end
 
   def self.setattr(object, name, value)
+    if object.is_a?(Method)
+      raise Py::AttributeError, "'method' object has no attribute '" + name + "'"
+    end
+    deleted = ("@__py_deleted_" + name).to_sym
+    if object.instance_variable_defined?(deleted)
+      object.remove_instance_variable(deleted)
+    end
     setter = name + "="
     if object.respond_to?(setter)
       object.send(setter, value)
@@ -2241,7 +2313,18 @@ module Py
   end
 
   def self.delattr(object, name)
-    object.send("remove_instance_variable", ("@" + name).to_sym)
+    variable = ("@" + name).to_sym
+    deleted = ("@__py_deleted_" + name).to_sym
+    if object.instance_variable_defined?(variable) || object.respond_to?(name)
+      object.remove_instance_variable(variable) if object.instance_variable_defined?(variable)
+      object.instance_variable_set(deleted, true)
+      return nil
+    end
+    if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
+      object.send(:remove_const, name)
+      return nil
+    end
+    raise Py::AttributeError, "'" + class_name(object.class) + "' object has no attribute '" + name + "'"
   end
 
   def self.getmethod(object, name)
@@ -2596,6 +2679,9 @@ module Py
   end
 
   def self.divmod(a, b)
+    unless numeric_pair?(a, b)
+      raise Py::TypeError, "unsupported operand type(s) for divmod"
+    end
     Py.tuple([floordiv(a, b), mod(a, b)])
   end
 
@@ -2684,10 +2770,22 @@ module Py
   end
 
   def self.issubclass(value, classes)
-    value <= classes
+    if classes.is_a?(Array) || classes.is_a?(Py::Tuple)
+      classes.to_a.each do |cls|
+        return true if issubclass(value, cls)
+      end
+      return false
+    end
+    unless value.is_a?(Class) && classes.is_a?(Class)
+      raise Py::TypeError, "issubclass() arg 1 must be a class"
+    end
+    (value <= classes) ? true : false
   end
 
   def self.hash(value)
+    if value.is_a?(Method)
+      return value.receiver.object_id ^ value.name.hash
+    end
     value.hash
   end
 

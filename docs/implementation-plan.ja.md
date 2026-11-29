@@ -156,7 +156,7 @@ AST 契約とアダプタだけを変えれば済みます。
 
 - クラス、単一継承、`super()`、インスタンス属性、クラス属性
 - `__init__` と dunder 対応表
-- `Py.construct`、`Py.getattr`、`Py.setattr`、`Py::BoundMethod`
+- `Py.construct`、`Py.getattr`、`Py.setattr`、a Ruby `Method`
 - 属性解析と動的属性フォールバック
 - 例外階層、`raise`、`try`/`except`/`else`/`finally`、`assert`
 - `with`、`__enter__`/`__exit__`、例外抑制、ネストした項目
@@ -338,8 +338,7 @@ Ruby で書き、`go-mrbc` で `pylib.mrb` にコンパイルします。
 - `Py::Dict`: キー正規化（`1`/`1.0`/`True`）と挿入順。
 - `Py::Set`: 同じキー正規化。
 - `Py::Range`: `start`/`stop`/`step`。
-- `Py::BoundMethod`: `obj.method` の値。
-- `Py::Module`: モジュールオブジェクトと globals。
+- a Ruby `Method`: `obj.method` の値。
 - `Py::BaseException` 以下の例外階層。
 - `Py::Stdlib::Math` / `Py::Stdlib::Sys`。
 
