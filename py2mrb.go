@@ -25,9 +25,8 @@ import (
 )
 
 const (
-	// Version is the py2mrb release version. It is 0.0.0-dev until the first
-	// tagged release.
-	Version = "0.0.0-dev"
+	// Version is the py2mrb release version.
+	Version = "0.1.0"
 
 	// Target describes the bytecode target.
 	Target = "mruby 4.0.0 / RITE 04.00"
