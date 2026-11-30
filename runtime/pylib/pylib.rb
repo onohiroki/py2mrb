@@ -127,6 +127,7 @@ module Py
   end
   class TypeError < Exception; end
   class ValueError < Exception; end
+  const_set("UNDEFINED", Object.new)
 
   class Slice
     attr_reader :start, :stop, :step
@@ -5234,7 +5235,22 @@ module Py
     if name == "throw" && object.respond_to?("py_throw_method")
       return object.method(:py_throw_method)
     end
-    if object.respond_to?(name)
+    mapped = {
+      "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
+      "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
+      "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
+      "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
+      "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
+      "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
+      "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
+      "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
+      "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
+      "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
+      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+      "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
+    }[name]
+    name = mapped unless mapped.nil?
+    if custom_method?(object, name)
       method = object.method(name)
       if object.is_a?(Module)
         return method if method.arity != 0
@@ -5243,12 +5259,10 @@ module Py
       return method
     end
     if object.is_a?(PyHostBridge::HostModule)
-      attribute = object.lookup(name)
-      return PyCall.call(attribute, args, Py::Dict.new)
+      return object.lookup(name)
     end
     if object.respond_to?("__getattr__")
-      attribute = object.send("__getattr__", name)
-      return PyCall.call(attribute, args, Py::Dict.new)
+      return object.send("__getattr__", name)
     end
     if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
       return Proc.new do |*parts|
@@ -5360,23 +5374,21 @@ module Py
   end
 
   def self.hasattr(object, name)
-    return true if object.respond_to?(name)
-    variable = ("@" + name).to_sym
-    return true if object.instance_variable_defined?(variable)
-    deleted = ("@__py_deleted_" + name).to_sym
-    return false if object.instance_variable_defined?(deleted)
-    if object.is_a?(Module)
-      return true if constant_name?(name) && object.const_defined?(name)
-      return object.instance_methods.include?(name.to_sym)
+    unless name.is_a?(String) && !name.is_a?(Py::Bytes)
+      raise Py::TypeError, "attribute name must be a string"
     end
-    object.class.ancestors.each do |ancestor|
-      break if ancestor == Object
-      return true if ancestor.instance_variable_defined?(variable)
+    begin
+      getattr(object, name)
+      true
+    rescue Py::AttributeError
+      false
     end
-    constant_name?(name) && object.class.const_defined?(name)
   end
 
   def self.delattr(object, name)
+    unless name.is_a?(String) && !name.is_a?(Py::Bytes)
+      raise Py::TypeError, "attribute name must be a string"
+    end
     variable = ("@" + name).to_sym
     deleted = ("@__py_deleted_" + name).to_sym
     if object.is_a?(Module)
@@ -5716,11 +5728,40 @@ module Py
   end
 
   def self.call_method(object, name, *args)
+    valid = false
+    if name.is_a?(String) && name.length > 0
+      code = name[0].ord
+      valid = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+      index = 1
+      while valid && index < name.length
+        code = name[index].ord
+        valid = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) || code == 95
+        index += 1
+      end
+    end
+    if !object.is_a?(Module) && valid
+      variable = ("@" + name).to_sym
+      if object.instance_variable_defined?(variable)
+        value = object.instance_variable_get(variable)
+        if value.is_a?(Proc) || value.is_a?(Method) || value.is_a?(Class)
+          return call(value, args)
+        end
+      end
+    end
     mapped = {
       "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
       "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
       "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
-      "__exit__" => "__exit__"
+      "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
+      "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
+      "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
+      "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
+      "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
+      "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
+      "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
+      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+      "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
     }[name]
     name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
@@ -5804,13 +5845,7 @@ module Py
       attribute = object.lookup(name)
       return PyCall.call(attribute, args, Py::Dict.new)
     end
-    if !object.is_a?(Module)
-      variable = ("@" + name).to_sym
-      if object.instance_variable_defined?(variable)
-        return call(object.instance_variable_get(variable), args)
-      end
-    end
-    if !object.is_a?(Module) && object.respond_to?(name)
+    if !object.is_a?(Module) && custom_method?(object, name)
       begin
         return object.send(name, *args)
       rescue Py::Exception => error
@@ -6920,6 +6955,9 @@ module Py
     return false if klass.nil?
     if klass.is_a?(Array) || klass.is_a?(Py::Tuple)
       return klass.to_a.any? { |item| exception_match(exception, item) }
+    end
+    unless klass.is_a?(Class) && klass <= Py::BaseException
+      raise Py::TypeError, "catching classes that do not inherit from BaseException is not allowed"
     end
     if klass.is_a?(Class)
       return true if exception.is_a?(klass)

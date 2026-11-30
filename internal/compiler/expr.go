@@ -154,11 +154,15 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		}
 	}
 	if slot, ok := s.locals[name]; ok {
-		s.emitMove(dst, slot)
+		value := s.alloc(1)
+		s.emitMove(value, slot)
+		c.loadChecked(s, value, name, dst)
 		return
 	}
 	if s.globalNames[name] {
-		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
+		value := s.alloc(1)
+		s.emit(bytecode.OpGETGV, uint32(value), s.sym(s.globalName(name)))
+		c.loadChecked(s, value, name, dst)
 		return
 	}
 	if s.info.classes[name] {
@@ -166,7 +170,9 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		return
 	}
 	if slot, level, ok := s.resolveUpvarAny(name); ok {
-		s.emit(bytecode.OpGETUPVAR, uint32(dst), uint32(slot), uint32(level))
+		value := s.alloc(1)
+		s.emit(bytecode.OpGETUPVAR, uint32(value), uint32(slot), uint32(level))
+		c.loadChecked(s, value, name, dst)
 		return
 	}
 	if _, ok := s.aliasTarget(name); ok {
@@ -190,7 +196,9 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 			c.emitPyCall(s, "raise_name", []int{label}, dst)
 			return
 		}
-		s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
+		value := s.alloc(1)
+		s.emit(bytecode.OpGETGV, uint32(value), s.sym(s.globalName(name)))
+		c.loadChecked(s, value, name, dst)
 		return
 	}
 	if c.isBuiltin(name) {
@@ -205,7 +213,9 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		c.emitPyCall(s, "getattr", []int{selfReg, nameReg}, dst)
 		return
 	}
-	s.emit(bytecode.OpGETGV, uint32(dst), s.sym(s.globalName(name)))
+	value := s.alloc(1)
+	s.emit(bytecode.OpGETGV, uint32(value), s.sym(s.globalName(name)))
+	c.loadChecked(s, value, name, dst)
 }
 
 func builtinMethod(name string) string {
@@ -494,7 +504,7 @@ func (c *Compiler) compileMethodKwCall(s *scope, fn *ast.Attribute, args []ast.E
 	argArray := c.buildArgsArray(s, args)
 	kwDict := c.buildKwargsDict(s, keywords)
 	nameReg := s.alloc(1)
-	c.compileStringLiteral(s, nameReg, rubyName(fn.Attr))
+	c.compileStringLiteral(s, nameReg, fn.Attr)
 	c.emitPyCall(s, "call_method_kw", []int{receiver, nameReg, argArray, kwDict}, dst)
 }
 
@@ -556,14 +566,14 @@ func (c *Compiler) compileKeywordCall(s *scope, fn ast.Expr, args []ast.Expr, ke
 				receiver := s.alloc(1)
 				c.compileExpr(s, f.Value, receiver)
 				nameReg := s.alloc(1)
-				c.compileStringLiteral(s, nameReg, rubyName(f.Attr))
+				c.compileStringLiteral(s, nameReg, f.Attr)
 				c.emitPyCall(s, "getattr", []int{receiver, nameReg}, callee)
 			}
 		} else {
 			receiver := s.alloc(1)
 			c.compileExpr(s, f.Value, receiver)
 			nameReg := s.alloc(1)
-			c.compileStringLiteral(s, nameReg, rubyName(f.Attr))
+			c.compileStringLiteral(s, nameReg, f.Attr)
 			c.emitPyCall(s, "getattr", []int{receiver, nameReg}, callee)
 		}
 	default:
@@ -715,7 +725,7 @@ func (c *Compiler) compileAttribute(s *scope, e *ast.Attribute, dst int) {
 	obj := s.alloc(1)
 	c.compileExpr(s, e.Value, obj)
 	nameReg := s.alloc(1)
-	c.compileStringLiteral(s, nameReg, rubyName(e.Attr))
+	c.compileStringLiteral(s, nameReg, e.Attr)
 	c.emitPyCall(s, "getattr", []int{obj, nameReg}, dst)
 }
 

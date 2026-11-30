@@ -211,6 +211,7 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		collectNonlocalDecls(s.nonlocalNames, stmt)
 	}
 	extra := collectLocalNames(def.Body, paramNames, s.globalNames, s.nonlocalNames)
+	firstExtra := next
 	if selfName != "" {
 		paramNames[selfName] = true
 	}
@@ -289,6 +290,9 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 		c.compileInteger(s, index, int64(baseIndex+1))
 		c.emitPyCall(s, "getitem", []int{bound, index}, value)
 		s.emitMove(s.locals[kwArg.Arg], value)
+	}
+	for slot := firstExtra; slot < next; slot++ {
+		c.loadUndefined(s, slot)
 	}
 
 	if !containsYield(def.Body) {
@@ -428,6 +432,7 @@ func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, pa
 	for _, param := range params {
 		copyParam(param)
 	}
+	firstExtra := next
 	for _, name := range collectLocalNames(def.Body, paramNames, b.globalNames, b.nonlocalNames) {
 		if _, exists := b.locals[name]; exists {
 			continue
@@ -437,6 +442,9 @@ func (c *Compiler) compileGeneratorBlock(parent *scope, def *ast.FunctionDef, pa
 			return nil
 		}
 		next++
+	}
+	for slot := firstExtra; slot < next; slot++ {
+		c.loadUndefined(b, slot)
 	}
 	for _, stmt := range def.Body {
 		c.compileStmt(b, stmt)
@@ -669,7 +677,7 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 		base := s.alloc(1 + len(names))
 		s.emit(bytecode.OpLOADSELF, uint32(base))
 		for i, name := range names {
-			s.emit(bytecode.OpLOADSYM, uint32(base+1+i), s.sym(rubyName(name)))
+			s.emit(bytecode.OpLOADSYM, uint32(base+1+i), s.sym(name))
 		}
 		s.emit(bytecode.OpSEND, uint32(base), s.sym("attr_accessor"), uint32(len(names)))
 	}
@@ -687,7 +695,7 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 					c.failNode(target, "unsupported class attribute target %T", target)
 					return nil
 				}
-				s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(name.Id)))
+				s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
 			}
 		case *ast.AnnAssign:
 			if st.Value != nil {
@@ -698,7 +706,7 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 				}
 				value := s.alloc(1)
 				c.compileExpr(s, st.Value, value)
-				s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(name.Id)))
+				s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
 			}
 		case *ast.Pass:
 		case *ast.ExprStmt:

@@ -430,6 +430,32 @@ func (c *Compiler) emitTruthy(s *scope, value, dst int) {
 	c.emitPyCall(s, "truthy", []int{value}, dst)
 }
 
+func (c *Compiler) loadUndefined(s *scope, dst int) {
+	base := s.alloc(1)
+	c.loadPyModule(s, base)
+	s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("UNDEFINED"))
+	s.emitMove(dst, base)
+}
+
+func (c *Compiler) emitAssertDefined(s *scope, value int, name string) {
+	pair := s.alloc(2)
+	c.loadUndefined(s, pair)
+	s.emitMove(pair+1, value)
+	s.emit(bytecode.OpEQ, uint32(pair))
+	defined := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPNOT, pair, defined)
+	nameReg := s.alloc(1)
+	c.compileStringLiteral(s, nameReg, name)
+	out := s.alloc(1)
+	c.emitPyCall(s, "raise_name", []int{nameReg}, out)
+	s.asm.bind(defined)
+}
+
+func (c *Compiler) loadChecked(s *scope, value int, name string, dst int) {
+	c.emitAssertDefined(s, value, name)
+	s.emitMove(dst, value)
+}
+
 func (c *Compiler) compileInteger(s *scope, dst int, value int64) {
 	switch {
 	case value == -1:

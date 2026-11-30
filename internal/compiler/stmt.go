@@ -258,7 +258,7 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 		}
 		if s.globalNames[t.Id] || s.kind == scopeTop || s.kind == scopeClass || s.info.globals[t.Id] {
 			if s.kind == scopeClass && !s.info.globals[t.Id] {
-				s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Id)))
+				s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+t.Id))
 				return
 			}
 			s.emit(bytecode.OpSETGV, uint32(value), s.sym(s.globalName(t.Id)))
@@ -285,13 +285,13 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 			}
 		}
 		if s.isSelfExpr(t.Value) && s.kind == scopeMethod {
-			s.emit(bytecode.OpSETIV, uint32(value), s.sym(ivarName(t.Attr)))
+			s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+t.Attr))
 			return
 		}
 		obj := s.alloc(1)
 		c.compileExpr(s, t.Value, obj)
 		name := s.alloc(1)
-		c.compileStringLiteral(s, name, rubyName(t.Attr))
+		c.compileStringLiteral(s, name, t.Attr)
 		c.emitPyCall(s, "setattr", []int{obj, name, value}, value)
 	case *ast.Subscript:
 		obj := s.alloc(1)
@@ -338,10 +338,27 @@ func (c *Compiler) deleteTarget(s *scope, target ast.Expr) {
 	switch t := target.(type) {
 	case *ast.Name:
 		if slot, ok := s.locals[t.Id]; ok {
-			s.emit(bytecode.OpLOADNIL, uint32(slot))
+			current := s.alloc(1)
+			s.emitMove(current, slot)
+			c.emitAssertDefined(s, current, t.Id)
+			c.loadUndefined(s, slot)
 			return
 		}
-		s.emit(bytecode.OpSETGV, uint32(s.allocNil()), s.sym(s.globalName(t.Id)))
+		if slot, level, ok := s.resolveUpvarAny(t.Id); ok {
+			current := s.alloc(1)
+			s.emit(bytecode.OpGETUPVAR, uint32(current), uint32(slot), uint32(level))
+			c.emitAssertDefined(s, current, t.Id)
+			undefined := s.alloc(1)
+			c.loadUndefined(s, undefined)
+			s.emit(bytecode.OpSETUPVAR, uint32(undefined), uint32(slot), uint32(level))
+			return
+		}
+		current := s.alloc(1)
+		s.emit(bytecode.OpGETGV, uint32(current), s.sym(s.globalName(t.Id)))
+		c.emitAssertDefined(s, current, t.Id)
+		undefined := s.alloc(1)
+		c.loadUndefined(s, undefined)
+		s.emit(bytecode.OpSETGV, uint32(undefined), s.sym(s.globalName(t.Id)))
 	case *ast.Subscript:
 		obj := s.alloc(1)
 		c.compileExpr(s, t.Value, obj)
@@ -361,7 +378,7 @@ func (c *Compiler) deleteTarget(s *scope, target ast.Expr) {
 		obj := s.alloc(1)
 		c.compileExpr(s, t.Value, obj)
 		name := s.alloc(1)
-		c.compileStringLiteral(s, name, rubyName(t.Attr))
+		c.compileStringLiteral(s, name, t.Attr)
 		dst := s.alloc(1)
 		c.emitPyCall(s, "delattr", []int{obj, name}, dst)
 	default:
@@ -549,7 +566,7 @@ func (c *Compiler) compilePattern(s *scope, pattern ast.Pattern, subject int, fa
 		s.asm.jmpIf(bytecode.OpJMPNOT, ok, fail)
 		for i, attr := range p.KwdAttrs {
 			name := s.alloc(1)
-			c.compileStringLiteral(s, name, rubyName(attr))
+			c.compileStringLiteral(s, name, attr)
 			value := s.alloc(1)
 			c.emitPyCall(s, "getattr", []int{subject, name}, value)
 			c.compilePattern(s, p.KwdPatterns[i], value, fail)
