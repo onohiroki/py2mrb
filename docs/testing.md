@@ -188,7 +188,7 @@ Compilation remains the main blocker; the shims cover:
 The runner does not modify the test files. It:
 
 1. compiles the test module with py2mrb;
-2. runs the generated `.mrb` on a mruby VM with `pylib.mrb`;
+2. runs the generated standalone `.mrb` on a mruby VM;
 3. counts a zero exit status with a unittest summary as a pass;
 4. reports compile errors and timeouts separately.
 
@@ -314,7 +314,7 @@ For each case:
 1. Run `python3.13 -I main.py ARGS` in a temporary copy of the case directory
    with the fixed environment. Capture stdout, stderr, and status.
 2. Compile `main.py` with py2mrb using `-I` for module paths.
-3. Run the resulting `.mrb` with `gomruby -r pylib.mrb` and the same
+3. Run the resulting standalone `.mrb` with `gomruby` and the same
    arguments, stdin, and environment.
 4. Compare stdout bytes and exit status. Compare stderr according to the case
    metadata.
@@ -327,7 +327,7 @@ It never updates a case whose CPython and py2mrb results differ, unless
 The reference mode repeats step 3 with mruby 4.0.0:
 
 ```sh
-mruby -r pylib.mrb main.mrb ARGS
+mruby main.mrb ARGS
 ```
 
 Differences between `go-mrbvm` and reference mruby are treated as VM bugs

@@ -42,7 +42,10 @@ def main():
     ap.add_argument("--tests", required=True, help="MicroPython tests directory")
     ap.add_argument("--py2mrb", default=os.path.join(os.getcwd(), "bin/py2mrb"))
     ap.add_argument(
-        "--pylib", default=os.path.join(os.getcwd(), "runtime/pylib/pylib.mrb")
+        "--runtime",
+        "--pylib",
+        dest="runtime",
+        default=os.path.join(os.getcwd(), "runtime/pylib/pylib.mrb"),
     )
     ap.add_argument("--vm", default="mruby")
     ap.add_argument("--subdir", default="basics")
@@ -65,7 +68,7 @@ def main():
         for path in files:
             rel = os.path.relpath(path, args.tests)
             compiled = subprocess.run(
-                [args.py2mrb, "-o", out_mrb, path],
+                [args.py2mrb, "--runtime", args.runtime, "-o", out_mrb, path],
                 capture_output=True,
                 timeout=20,
             )
@@ -80,7 +83,7 @@ def main():
 
             try:
                 run = subprocess.run(
-                    [args.vm, "-r", args.pylib, out_mrb],
+                    [args.vm, out_mrb],
                     cwd=os.path.dirname(path),
                     capture_output=True,
                     timeout=5,

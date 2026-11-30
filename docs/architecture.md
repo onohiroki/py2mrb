@@ -388,12 +388,17 @@ source position.
 
 ## Runtime library
 
-`runtime/pylib` is a Ruby program compiled by `go-mrbc` to `pylib.mrb` and
-loaded before the generated program:
+`runtime/pylib` is a Ruby program compiled by `go-mrbc` to `pylib.mrb`. The
+compiler embeds its bytecode as a child irep in every generated program and
+executes it before the Python entry body. The resulting `.mrb` is standalone:
 
 ```sh
-gomruby -r pylib.mrb program.mrb
+gomruby program.mrb
+mruby program.mrb
 ```
+
+`-no-runtime` produces the old externally-loaded form; `-runtime FILE`
+selects a different runtime build.
 
 It is the authority for Python semantics at run time:
 
@@ -503,9 +508,9 @@ binary, err := bytecode.DumpBinary(irep)
 ```
 
 Embed the resulting `.mrb` with `//go:embed` and execute it with `go-mrbvm`.
-The application does not link the compiler, the parser, or the Python source.
-`pylib.mrb` is embedded or shipped alongside the macro; bundling support is a
-later integration task.
+The application does not link the compiler, the parser, the Python source, or
+the runtime library at execution time: set `Options.Runtime` to `pylib.mrb`
+when compiling and the runtime is embedded into the output.
 
 Execution policy belongs to `go-mrbvm`: Python's `open`, `input`, `sys.exit`,
 and standard streams map to the VM's capability-gated file and standard I/O

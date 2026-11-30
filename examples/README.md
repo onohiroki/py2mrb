@@ -11,7 +11,7 @@ Planned once M1/M2 land:
 
 ```sh
 py2mrb -o hello.mrb examples/hello.py
-gomruby -r runtime/pylib/pylib.mrb hello.mrb
+gomruby hello.mrb
 ```
 
 | File | Exercises | Expected output |
@@ -22,5 +22,5 @@ gomruby -r runtime/pylib/pylib.mrb hello.mrb
 The same compiled `.mrb` should also run on mruby 4.0.0:
 
 ```sh
-mruby -r pylib.mrb hello.mrb
+mruby hello.mrb
 ```

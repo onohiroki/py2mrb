@@ -46,6 +46,11 @@ type Options struct {
 
 	// ModulePaths lists directories searched for imported project modules.
 	ModulePaths []string
+
+	// Runtime is compiled runtime bytecode (pylib.mrb) embedded into the
+	// generated program. When empty, the program requires the runtime to be
+	// loaded externally.
+	Runtime []byte
 }
 
 // Check parses src and reports syntax errors. It does not generate bytecode.
@@ -70,6 +75,7 @@ func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, err
 	return compiler.Compile(ctx, mod, opts.FilePath, src, compiler.Options{
 		DebugInfo:  opts.DebugInfo,
 		LoadModule: projectLoader(opts),
+		Runtime:    opts.Runtime,
 	})
 }
 

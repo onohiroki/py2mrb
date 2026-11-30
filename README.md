@@ -206,23 +206,24 @@ for name in ["alice", "bob"]:
 Compile and run:
 
 ```sh
-py2mrb -o hello.mrb examples/hello.py
-gomruby -r runtime/pylib/pylib.mrb hello.mrb
+GOMRBC=/path/to/gomrbc make pylib build
+bin/py2mrb -o hello.mrb examples/hello.py
+gomruby hello.mrb
 # hello, alice
 # hello, bob
 ```
 
-The same file can be run by the reference VM:
+The same `.mrb` runs on the reference VM without loading a runtime library:
 
 ```sh
-mruby -r runtime/pylib/pylib.mrb hello.mrb
+mruby hello.mrb
 ```
 
-`pylib.mrb` is built from `runtime/pylib/pylib.rb` with `go-mrbc`:
-
-```sh
-GOMRBC=/path/to/gomrbc make pylib
-```
+`py2mrb` embeds `runtime/pylib/pylib.mrb` into the generated program as a
+child irep. The runtime is therefore a **compile-time** input, not a runtime
+dependency. Use `-no-runtime` to produce a program that requires
+`mruby -r pylib.mrb` explicitly, or `-runtime FILE` to select another runtime
+build.
 
 ## CLI
 

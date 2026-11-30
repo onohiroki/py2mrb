@@ -1,8 +1,10 @@
 # Embedding py2mrb
 
-py2mrb compiles a closed-world Python subset to mruby bytecode. The embedding
-application controls the runtime by loading `pylib.mrb` and registering host
-modules before executing the compiled `.mrb`.
+py2mrb compiles a closed-world Python subset to standalone mruby bytecode. The
+runtime `pylib.mrb` is embedded at compile time, so execution needs no runtime
+file. The embedding application can still register host modules by setting
+`$py2mrb_host_setup` before the compiled program starts; the embedded runtime
+runs that proc after `PyHostBridge` is defined.
 
 ## Host module bridge
 
@@ -64,8 +66,8 @@ A Go embedding based on `go-mrbvm` performs the same setup in `bundle.Options.Se
 or `mrbvm.Options`:
 
 1. create the VM state;
-2. evaluate a small setup script or define the `PyHostBridge` methods;
-3. register host modules and the allowlist;
+2. define or evaluate `$py2mrb_host_setup` before executing the program;
+3. the embedded runtime calls it after defining `PyHostBridge`;
 4. execute the compiled `.mrb`.
 
 `examples/embedding/` contains a runnable Ruby-host example.

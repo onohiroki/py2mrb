@@ -10,8 +10,8 @@ compiled macro. The runtime bridge is intentionally small:
 - `PyHostBridge.set_allowed_modules` restricts imports to an allowlist.
 
 ```sh
-../../bin/py2mrb -o /tmp/app.mrb app.py
-mruby -r ../../runtime/pylib/pylib.mrb -r host.rb /tmp/app.mrb
+../../bin/py2mrb --runtime ../../runtime/pylib/pylib.mrb -o /tmp/app.mrb app.py
+mruby -r host.rb /tmp/app.mrb
 ```
 
 A Go embedding performs the same registration from its VM setup hook and can

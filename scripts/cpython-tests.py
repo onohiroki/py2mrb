@@ -18,11 +18,11 @@ import sys
 import tempfile
 
 
-def run_one(path, py2mrb, pylib, vm, timeout):
+def run_one(path, py2mrb, runtime, vm, timeout):
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "test.mrb")
         compiled = subprocess.run(
-            [py2mrb, "-o", out, path],
+            [py2mrb, "--runtime", runtime, "-o", out, path],
             capture_output=True,
             timeout=30,
         )
@@ -30,7 +30,7 @@ def run_one(path, py2mrb, pylib, vm, timeout):
             return "compile_error", compiled.stderr.decode("utf-8", "replace")
         try:
             run = subprocess.run(
-                [vm, "-r", pylib, out],
+                [vm, out],
                 cwd=os.path.dirname(path),
                 capture_output=True,
                 timeout=timeout,
@@ -48,7 +48,10 @@ def main():
     parser.add_argument("--tests", required=True, help="CPython Lib/test directory")
     parser.add_argument("--py2mrb", default=os.path.join(os.getcwd(), "bin/py2mrb"))
     parser.add_argument(
-        "--pylib", default=os.path.join(os.getcwd(), "runtime/pylib/pylib.mrb")
+        "--runtime",
+        "--pylib",
+        dest="runtime",
+        default=os.path.join(os.getcwd(), "runtime/pylib/pylib.mrb"),
     )
     parser.add_argument("--vm", default="mruby")
     parser.add_argument("--pattern", default="test_*.py")
@@ -76,7 +79,7 @@ def main():
         path = os.path.join(args.tests, name)
         try:
             status, detail = run_one(
-                path, args.py2mrb, args.pylib, args.vm, args.timeout
+                path, args.py2mrb, args.runtime, args.vm, args.timeout
             )
         except subprocess.TimeoutExpired:
             status, detail = "timeout", ""

@@ -186,22 +186,20 @@ for name in ["alice", "bob"]:
 
 ```sh
 py2mrb -o hello.mrb examples/hello.py
-gomruby -r runtime/pylib/pylib.mrb hello.mrb
+gomruby hello.mrb
 # hello, alice
 # hello, bob
 ```
 
-参照 VM でも同じ `.mrb` を実行できます。
+参照 VM でも、ランタイムライブラリを読み込まずに同じ `.mrb` を実行できます。
 
 ```sh
-mruby -r runtime/pylib/pylib.mrb hello.mrb
+mruby hello.mrb
 ```
 
-`pylib.mrb` は `go-mrbc` の `gomrbc` でビルドします。
-
-```sh
-GOMRBC=/path/to/gomrbc make pylib
-```
+`py2mrb` は `runtime/pylib/pylib.mrb` を子 irep として生成プログラムへ埋め込みます。
+ランタイムは実行時依存ではなくコンパイル時入力です。`-no-runtime` を付けると
+`mruby -r pylib.mrb` が必要な従来形式、`-runtime FILE` で別のランタイムを指定できます。
 
 ## CLI
 

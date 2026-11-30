@@ -9119,6 +9119,10 @@ module PyHostBridge
   end
 end
 
+if $py2mrb_host_setup
+  $py2mrb_host_setup.call
+end
+
 module PyCall
   class Kwargs
     attr_reader :pairs

@@ -19,6 +19,7 @@ import (
 type Options struct {
 	DebugInfo  bool
 	LoadModule LoadModule
+	Runtime    []byte
 }
 
 // Error is a located compile error.
@@ -78,6 +79,16 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 	}
 	top := c.newScope(nil, scopeTop)
 	top.info = c.info
+	if len(opts.Runtime) > 0 {
+		runtimeIrep, err := bytecode.ReadBinary(opts.Runtime)
+		if err != nil {
+			return nil, fmt.Errorf("compiler: invalid runtime bytecode: %w", err)
+		}
+		runtimeIndex := top.irep.AddChild(runtimeIrep)
+		runtimeBase := top.alloc(1)
+		top.emit(bytecode.OpGETCONST, uint32(runtimeBase), top.sym("Object"))
+		top.emit(bytecode.OpEXEC, uint32(runtimeBase), uint32(runtimeIndex))
+	}
 	beginLabel := top.asm.newLabel()
 	rescueEnd := top.asm.newLabel()
 	rescueTarget := top.asm.newLabel()

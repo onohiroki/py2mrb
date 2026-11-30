@@ -74,7 +74,7 @@ ff
 two
 OUT
 
-"$py2mrb" -o "$tmp/check.mrb" "$tmp/check.py"
+"$py2mrb" --runtime "$pylib" -o "$tmp/check.mrb" "$tmp/check.py"
 if [ "$(head -c 4 "$tmp/check.mrb")" != "RITE" ]; then
 	echo "verify: output is not RITE bytecode" >&2
 	exit 1
@@ -84,7 +84,7 @@ printf 'bytecode: %s, %s bytes\n' "$(head -c 8 "$tmp/check.mrb" | tr -d '\000')"
 run_and_check() {
 	label=$1
 	executable=$2
-	"$executable" -r "$pylib" "$tmp/check.mrb" >"$tmp/$label.out" 2>"$tmp/$label.err"
+	"$executable" "$tmp/check.mrb" >"$tmp/$label.out" 2>"$tmp/$label.err"
 	if ! diff -u "$tmp/expected.out" "$tmp/$label.out"; then
 		echo "verify: $label output mismatch" >&2
 		cat "$tmp/$label.err" >&2

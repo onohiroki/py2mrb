@@ -28,12 +28,12 @@ for dir in "$root"/testdata/programs/*/*; do
 	[ -f "$dir/main.py" ] || continue
 	name=${dir#"$root"/testdata/programs/}
 	count=$((count + 1))
-	if ! "$py2mrb" -o "$tmp/program.mrb" "$dir/main.py"; then
+	if ! "$py2mrb" --runtime "$pylib" -o "$tmp/program.mrb" "$dir/main.py"; then
 		echo "FAIL $name: compile" >&2
 		fail=1
 		continue
 	fi
-	if ! (cd "$dir" && "$gomruby" -r "$pylib" "$tmp/program.mrb" >"$tmp/gomruby.out" 2>"$tmp/gomruby.err"); then
+	if ! (cd "$dir" && "$gomruby" "$tmp/program.mrb" >"$tmp/gomruby.out" 2>"$tmp/gomruby.err"); then
 		echo "FAIL $name: go-mrbvm" >&2
 		cat "$tmp/gomruby.err" >&2
 		fail=1
@@ -45,7 +45,7 @@ for dir in "$root"/testdata/programs/*/*; do
 		continue
 	fi
 	if [ -n "$mruby" ]; then
-		if ! (cd "$dir" && "$mruby" -r "$pylib" "$tmp/program.mrb" >"$tmp/mruby.out" 2>"$tmp/mruby.err"); then
+		if ! (cd "$dir" && "$mruby" "$tmp/program.mrb" >"$tmp/mruby.out" 2>"$tmp/mruby.err"); then
 			echo "FAIL $name: mruby" >&2
 			cat "$tmp/mruby.err" >&2
 			fail=1

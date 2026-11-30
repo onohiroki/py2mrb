@@ -20,7 +20,7 @@ pylib:
 	$(GOMRBC) -o runtime/pylib/pylib.mrb runtime/pylib/pylib.rb
 
 # Compile and run the conformance corpus. Set GOMRUBY and optionally MRUBY.
-corpus: build
+corpus: build pylib
 	GOMRUBY="$(GOMRUBY)" MRUBY="$(MRUBY)" ./scripts/run-corpus.sh
 
 # Compile one program and run it on mruby (and go-mrbvm when GOMRUBY is set).

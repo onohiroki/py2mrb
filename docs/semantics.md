@@ -566,10 +566,11 @@ compiler/runtime contract and are stable once a milestone lands.
 | output | `print` |
 
 The runtime library is written in Ruby and compiled to `pylib.mrb`. It is
-loaded before the program:
+embedded as a child irep when compiling, so generated programs run standalone:
 
 ```sh
-gomruby -r pylib.mrb program.mrb
+gomruby program.mrb
+mruby program.mrb
 ```
 
 ## 16. Known divergences from CPython

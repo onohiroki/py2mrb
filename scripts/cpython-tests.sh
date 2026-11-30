@@ -22,6 +22,6 @@ fi
 "$root/scripts/cpython-tests.py" \
 	--tests "$src/Lib/test" \
 	--py2mrb "$root/bin/py2mrb" \
-	--pylib "$root/runtime/pylib/pylib.mrb" \
+	--runtime "$root/runtime/pylib/pylib.mrb" \
 	--vm "${MRUBY:-mruby}" \
 	"$@"

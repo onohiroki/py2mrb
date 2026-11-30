@@ -24,12 +24,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { usage(stderr) }
 
-	var version, check, debug bool
-	var out string
+	var version, check, debug, noRuntime bool
+	var out, runtimePath string
 	fs.BoolVar(&version, "version", false, "print version information")
 	fs.BoolVar(&version, "v", false, "print version information")
 	fs.BoolVar(&check, "c", false, "check syntax only")
 	fs.BoolVar(&debug, "g", false, "emit debug information")
+	fs.BoolVar(&noRuntime, "no-runtime", false, "do not embed the Python runtime bytecode")
+	fs.StringVar(&runtimePath, "runtime", "", "embedded runtime bytecode (default: runtime/pylib/pylib.mrb)")
 	fs.StringVar(&out, "o", "", "write bytecode to FILE (- for stdout)")
 
 	if err := fs.Parse(normalizeArgs(args)); err != nil {
@@ -63,6 +65,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	opts := py2mrb.Options{FilePath: path, DebugInfo: debug}
+	if !noRuntime && !check {
+		if runtimePath == "" {
+			runtimePath = findRuntime()
+		}
+		if runtimePath == "" {
+			fmt.Fprintln(stderr, "py2mrb: runtime bytecode not found (use -runtime FILE or -no-runtime)")
+			return 1
+		}
+		runtimeBytes, err := os.ReadFile(runtimePath)
+		if err != nil {
+			fmt.Fprintf(stderr, "py2mrb: runtime: %v\n", err)
+			return 1
+		}
+		opts.Runtime = runtimeBytes
+	}
 	if check {
 		if err := py2mrb.Check(path, src); err != nil {
 			fmt.Fprintf(stderr, "py2mrb: %v\n", err)
@@ -99,6 +116,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+func findRuntime() string {
+	if value := os.Getenv("PY2MRB_RUNTIME"); value != "" {
+		if _, err := os.Stat(value); err == nil {
+			return value
+		}
+	}
+	candidates := []string{filepath.Join("runtime", "pylib", "pylib.mrb")}
+	if executable, err := os.Executable(); err == nil {
+		dir := filepath.Dir(executable)
+		candidates = append(candidates,
+			filepath.Join(dir, "runtime", "pylib", "pylib.mrb"),
+			filepath.Join(dir, "..", "runtime", "pylib", "pylib.mrb"),
+		)
+	}
+	for _, candidate := range candidates {
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
 func normalizeArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -120,6 +159,8 @@ options:
   -c              check syntax only
   -g              emit debug information
   -o FILE         write bytecode to FILE (- for stdout)
+  -runtime FILE   embed runtime bytecode (default: runtime/pylib/pylib.mrb)
+  -no-runtime     do not embed the runtime (requires -r pylib.mrb at run time)
   -v, --version   print version information
   -h, --help      print this help
 `)

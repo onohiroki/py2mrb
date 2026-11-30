@@ -64,7 +64,7 @@ func TestCompileWritesMrb(t *testing.T) {
 	out := filepath.Join(dir, "hello.mrb")
 
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-o", out, path}, &stdout, &stderr); code != 0 {
+	if code := run([]string{"-no-runtime", "-o", out, path}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr.String())
 	}
 	data, err := os.ReadFile(out)
