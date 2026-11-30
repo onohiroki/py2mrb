@@ -74,6 +74,9 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		} else {
 			s.emit(bytecode.OpLOADNIL, uint32(dst))
 		}
+		if s.kind == scopeMethod && s.methodName == "__init__" {
+			c.emitInitReturnCheck(s, dst)
+		}
 		if s.generator {
 			out := s.alloc(1)
 			c.emitModuleCall(s, "PyCall", "generator_return", []int{dst}, out)
@@ -317,13 +320,27 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 }
 
 func (c *Compiler) assignSequence(s *scope, targets []ast.Expr, value int) {
-	for i, target := range targets {
+	for _, target := range targets {
 		if _, ok := target.(*ast.Starred); ok {
 			c.failNode(target, "starred assignment is not implemented yet")
 			return
 		}
+	}
+	sequence := s.alloc(1)
+	c.emitPyCall(s, "list", []int{value}, sequence)
+	length := s.alloc(1)
+	c.emitPyCall(s, "len", []int{sequence}, length)
+	pair := s.alloc(2)
+	c.compileInteger(s, pair, int64(len(targets)))
+	s.emitMove(pair+1, length)
+	s.emit(bytecode.OpEQ, uint32(pair))
+	ok := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPIF, pair, ok)
+	c.emitRaise(s, "ValueError", "not enough values to unpack")
+	s.asm.bind(ok)
+	for i, target := range targets {
 		item := s.alloc(1)
-		c.emitPyCall(s, "getitem", []int{value, c.intReg(s, int64(i))}, item)
+		c.emitPyCall(s, "getitem", []int{sequence, c.intReg(s, int64(i))}, item)
 		c.assignTarget(s, target, item, false)
 	}
 }

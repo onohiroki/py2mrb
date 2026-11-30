@@ -456,6 +456,29 @@ func (c *Compiler) loadChecked(s *scope, value int, name string, dst int) {
 	s.emitMove(dst, value)
 }
 
+func (c *Compiler) emitRaise(s *scope, className, message string) {
+	base := s.alloc(2)
+	c.loadPyModule(s, base)
+	s.emit(bytecode.OpGETMCNST, uint32(base), s.sym(className))
+	messageReg := s.alloc(1)
+	c.compileStringLiteral(s, messageReg, message)
+	s.emitMove(base+1, messageReg)
+	s.emit(bytecode.OpSEND, uint32(base), s.sym("new"), 1)
+	out := s.alloc(1)
+	c.emitPyCall(s, "raise_", []int{base}, out)
+}
+
+func (c *Compiler) emitInitReturnCheck(s *scope, value int) {
+	pair := s.alloc(2)
+	s.emit(bytecode.OpLOADNIL, uint32(pair))
+	s.emitMove(pair+1, value)
+	s.emit(bytecode.OpEQ, uint32(pair))
+	ok := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPIF, pair, ok)
+	c.emitRaise(s, "TypeError", "__init__() should return None, not another value")
+	s.asm.bind(ok)
+}
+
 func (c *Compiler) compileInteger(s *scope, dst int, value int64) {
 	switch {
 	case value == -1:

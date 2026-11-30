@@ -413,6 +413,10 @@ module Py
       @keys = []
     end
 
+    def update(*args)
+      nil
+    end
+
     def check_hashable(key)
       if (key.is_a?(Py::Set) && !key.is_a?(Py::FrozenSet)) ||
          key.is_a?(Py::Dict) || key.is_a?(Array) ||
@@ -2705,6 +2709,14 @@ module Py
       end
       return Py::Bytes.new(joined)
     end
+    if (a.is_a?(Py::Tuple) || b.is_a?(Py::Tuple)) &&
+       !(a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple))
+      raise Py::TypeError, "can only concatenate tuple"
+    end
+    if (a.is_a?(Array) || b.is_a?(Array)) &&
+       !(a.is_a?(Array) && b.is_a?(Array))
+      raise Py::TypeError, "can only concatenate list"
+    end
     if a.is_a?(String) && b.is_a?(String)
       a + b
     elsif a.is_a?(Array) && b.is_a?(Array)
@@ -2738,8 +2750,10 @@ module Py
     elsif a.is_a?(Integer) && b.is_a?(Py::Tuple)
       b * a
     elsif a.is_a?(Array) && b.is_a?(Integer)
+      raise Py::MemoryError if b > 0 && a.length * b > 10_000_000
       b <= 0 ? [] : a * b
     elsif a.is_a?(Integer) && b.is_a?(Array)
+      raise Py::MemoryError if a > 0 && b.length * a > 10_000_000
       a <= 0 ? [] : b * a
     elsif a.is_a?(Py::Bytes) && b.is_a?(Integer)
       a * b
@@ -2779,6 +2793,12 @@ module Py
   end
 
   def self.floordiv(a, b)
+    if !a.is_a?(Integer) && !a.is_a?(Float) && custom_method?(a, "div")
+      return a.send("div", b)
+    end
+    unless numeric_pair?(a, b)
+      raise Py::TypeError, "unsupported operand type(s) for //"
+    end
     x = num(a)
     y = num(b)
     raise Py::ZeroDivisionError, "integer division or modulo by zero" if y == 0
@@ -2983,6 +3003,9 @@ module Py
     if custom_method?(a, "__neg__")
       return a.send("__neg__")
     end
+    unless a.is_a?(Integer) || a.is_a?(Float) || a.equal?(true) || a.equal?(false)
+      raise Py::TypeError, "bad operand type for unary -: '" + class_name(a.class) + "'"
+    end
     -num(a)
   rescue Py::Exception => error
     raise error
@@ -2994,6 +3017,9 @@ module Py
     if custom_method?(a, "__pos__")
       return a.send("__pos__")
     end
+    unless a.is_a?(Integer) || a.is_a?(Float) || a.equal?(true) || a.equal?(false)
+      raise Py::TypeError, "bad operand type for unary +: '" + class_name(a.class) + "'"
+    end
     +num(a)
   rescue Py::Exception => error
     raise error
@@ -3004,6 +3030,9 @@ module Py
   def self.invert(a)
     if custom_method?(a, "__invert__")
       return a.send("__invert__")
+    end
+    unless a.is_a?(Integer)
+      raise Py::TypeError, "bad operand type for unary ~: '" + class_name(a.class) + "'"
     end
     value = num(a)
     return -value - 1 if value.is_a?(Integer)
@@ -3451,6 +3480,7 @@ module Py
     elsif value.is_a?(Py::Tuple)
       value.to_a.dup
     elsif value.is_a?(Py::Range)
+      raise Py::MemoryError if value.length > 10_000_000
       value.to_a
     elsif value.is_a?(Hash)
       value.keys
@@ -3673,6 +3703,7 @@ module Py
       stop += length if stop < 0 && !sl.stop.nil?
       start = length - 1 if start >= length
       start = -1 if start < -1
+      stop = -1 if stop < -1
     end
 
     result = []
@@ -5626,6 +5657,11 @@ module Py
       end
       return base
     end
+    if object.is_a?(Py::Dict) && name == "update"
+      call_method(object, "update", *args) unless args.empty?
+      kwargs.keys.each { |key| object[key] = kwargs[key] }
+      return nil
+    end
     if object.is_a?(Py::Dict) && name == "get"
       key = args[0]
       return object[key] if object.key?(key)
@@ -5728,6 +5764,9 @@ module Py
   end
 
   def self.call_method(object, name, *args)
+    if object.is_a?(Py::Dict) && name == "__delitem__"
+      return object.delete(args[0])
+    end
     valid = false
     if name.is_a?(String) && name.length > 0
       code = name[0].ord
@@ -6174,8 +6213,21 @@ module Py
       return false if (name == "isupper" || name == "islower") && !cased
       return true
     when "join"
+      raise Py::TypeError, "join() takes exactly one argument" if args.empty?
       parts = args[0]
-      return bytes_kind(value, parts.map { |part| String.new(part) }.join(raw))
+      begin
+        items = to_array(parts)
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, "can only join an iterable"
+      end
+      items.each do |part|
+        unless part.is_a?(Py::Bytes)
+          raise Py::TypeError, "sequence item: expected a bytes-like object"
+        end
+      end
+      return bytes_kind(value, items.map { |part| String.new(part) }.join(raw))
     when "partition", "rpartition"
       raise Py::TypeError, "partition() takes exactly one argument" if args.empty?
       unless args[0].is_a?(Py::Bytes)
@@ -6323,7 +6375,20 @@ module Py
     when "splitlines"
       value.split("\n")
     when "join"
-      args[0].map { |item| str(item) }.join(value)
+      raise Py::TypeError, "join() takes exactly one argument" if args.length != 1
+      begin
+        parts = to_array(args[0])
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, "can only join an iterable"
+      end
+      parts.each do |item|
+        unless item.is_a?(String) && !item.is_a?(Py::Bytes)
+          raise Py::TypeError, "sequence item: expected str instance"
+        end
+      end
+      parts.map { |item| String.new(item) }.join(value)
     when "startswith", "endswith"
       prefixes = args[0]
       prefixes = Py.list(prefixes) if prefixes.is_a?(Py::Tuple)
@@ -6725,13 +6790,28 @@ module Py
     when "items"
       value.items
     when "update"
+      return nil if args.empty?
       if args[0].is_a?(Py::Dict)
         args[0].each { |key| value[key] = args[0][key] }
       elsif args[0].is_a?(Hash)
         args[0].each { |key, item| value[key] = item }
       else
-        to_array(args[0]).each do |entry|
-          pair = entry.to_a
+        begin
+          entries = to_array(args[0])
+        rescue Py::Exception => error
+          raise error
+        rescue => error
+          raise Py::TypeError, "cannot convert dictionary update sequence element"
+        end
+        entries.each do |entry|
+          begin
+            pair = to_array(entry)
+          rescue Py::Exception => error
+            raise error
+          rescue => error
+            raise Py::TypeError, "cannot convert dictionary update sequence element"
+          end
+          raise Py::ValueError, "dictionary update sequence element has length " + pair.length.to_s + "; 2 is required" if pair.length != 2
           value[pair[0]] = pair[1]
         end
       end
@@ -7024,6 +7104,11 @@ module Py
   def self.hash(value)
     if value.is_a?(Method)
       return value.receiver.object_id ^ value.name.hash
+    end
+    if (value.is_a?(Py::Set) && !value.is_a?(Py::FrozenSet)) ||
+       value.is_a?(Py::Dict) || value.is_a?(Array) ||
+       value.is_a?(Py::ByteArray) || value.is_a?(Py::MemoryView)
+      raise Py::TypeError, "unhashable type: '" + class_name(value.class) + "'"
     end
     if value.is_a?(Float)
       return 0 if value.nan?
