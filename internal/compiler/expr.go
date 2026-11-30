@@ -257,6 +257,11 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PropertyObject"))
 		s.emitMove(dst, base)
 		return
+	case "slice":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Slice"))
+		s.emitMove(dst, base)
+		return
 	case "Ellipsis":
 		c.loadPyModule(s, base)
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Ellipsis"))

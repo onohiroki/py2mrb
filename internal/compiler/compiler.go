@@ -300,6 +300,8 @@ var exceptionNames = map[string]bool{
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
 	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
+	"EOFError": true, "LookupError": true, "SyntaxError": true,
+	"IndentationError": true,
 }
 
 var builtins = map[string]bool{
@@ -313,7 +315,7 @@ var builtins = map[string]bool{
 	"iter": true, "len": true, "list": true, "map": true, "max": true,
 	"min": true, "next": true, "object": true, "oct": true, "open": true,
 	"ord": true, "pow": true, "print": true, "range": true, "repr": true,
-	"reversed": true, "round": true, "set": true, "setattr": true,
+	"reversed": true, "round": true, "set": true, "setattr": true, "slice": true,
 	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
 	"zip":           true,
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
@@ -321,6 +323,8 @@ var builtins = map[string]bool{
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
 	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
 	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
+	"EOFError": true, "LookupError": true, "SyntaxError": true,
+	"IndentationError": true,
 }
 
 var rubyKeywords = map[string]bool{

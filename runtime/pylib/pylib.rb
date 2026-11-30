@@ -39,6 +39,13 @@ module Py
       @py_args || []
     end
 
+    def to_s
+      parts = py_args
+      return "" if parts.empty?
+      return Py.str(parts[0]) if parts.length == 1
+      "(" + parts.map { |part| Py.repr(part) }.join(", ") + ")"
+    end
+
     def py_cause
       @py_cause
     end
@@ -91,14 +98,33 @@ module Py
   class KeyboardInterrupt < BaseException; end
   class AssertionError < Exception; end
   class AttributeError < Exception; end
-  class IndexError < Exception; end
-  class KeyError < Exception; end
+  const_set("LookupError", Class.new(Exception))
+  const_set("IndexError", Class.new(const_get("LookupError")))
+  const_set("KeyError", Class.new(const_get("LookupError")))
+  const_set("EOFError", Class.new(Exception))
   class ImportError < Exception; end
   class NameError < Exception; end
+  const_set("SyntaxError", Class.new(Exception))
+  const_set("IndentationError", Class.new(const_get("SyntaxError")))
   class NotImplementedError < Exception; end
-  class OSError < Exception; end
+  class OSError < Exception
+    def to_s
+      parts = py_args
+      if parts.length >= 2 && parts[0].is_a?(Integer)
+        text = "[Errno " + parts[0].to_s + "] " + Py.str(parts[1])
+        text += ": " + Py.repr(parts[2]) if parts.length >= 3
+        return text
+      end
+      super
+    end
+  end
   class RuntimeError < Exception; end
-  class StopIteration < Exception; end
+  class StopIteration < Exception
+    def value
+      parts = py_args
+      parts.empty? ? nil : parts[0]
+    end
+  end
   class TypeError < Exception; end
   class ValueError < Exception; end
 
@@ -110,6 +136,14 @@ module Py
       @stop = stop
       @step = step
     end
+
+    def to_s
+      "slice(" + Py.repr(@start) + ", " + Py.repr(@stop) + ", " + Py.repr(@step) + ")"
+    end
+
+    def inspect
+      to_s
+    end
   end
 
   class Tuple
@@ -117,7 +151,13 @@ module Py
     include Comparable
 
     def initialize(items)
-      @items = items
+      if items.is_a?(Py::Tuple)
+        @items = items.to_a
+      elsif items.is_a?(Array)
+        @items = items
+      else
+        @items = Py.to_array(items)
+      end
     end
 
     def each(&block)
@@ -382,9 +422,9 @@ module Py
 
     def normalize(key)
       check_hashable(key)
-      if key == true
+      if key.equal?(true)
         1
-      elsif key == false
+      elsif key.equal?(false)
         0
       elsif key.is_a?(Float) && key == key.to_i
         key.to_i
@@ -754,7 +794,7 @@ module Py
         @data = Py::ByteArray.new(String.new(source.data))
         @format = fmt || source.format
         @itemsize = fmt.nil? ? source.itemsize : Py.array_itemsize(fmt)
-        @writable = source.readonly == false && source.data.is_a?(Py::ByteArray)
+        @writable = source.readonly.equal?(false) && source.data.is_a?(Py::ByteArray)
       else
         @data = source.is_a?(Py::ByteArray) ? source : Py::ByteArray.new(String.new(source))
         @format = fmt || "B"
@@ -1289,6 +1329,13 @@ module Py
       Py.argv
     end
 
+    def self.intern(text)
+      unless text.is_a?(String) && !text.is_a?(Py::Bytes)
+        raise Py::TypeError, "intern() argument must be str"
+      end
+      text
+    end
+
     def self.stdout
       STDOUT
     end
@@ -1807,7 +1854,7 @@ module Py
 
       def convert_item(item)
         if @typecode == "f" || @typecode == "d"
-          item == true ? 1.0 : (item == false ? 0.0 : item.to_f)
+          item.equal?(true) ? 1.0 : (item.equal?(false) ? 0.0 : item.to_f)
         elsif @typecode == "c" || @typecode == "u"
           item
         else
@@ -1923,13 +1970,22 @@ module Py
       "O" => 8, "S" => 8, "P" => 8
     }
 
+    NATIVE_SIZES = {
+      "x" => 1, "c" => 1, "b" => 1, "B" => 1, "?" => 1,
+      "h" => 2, "H" => 2, "e" => 2,
+      "i" => 4, "I" => 4, "l" => 8, "L" => 8, "f" => 4,
+      "q" => 8, "Q" => 8, "d" => 8,
+      "O" => 8, "S" => 8, "P" => 8
+    }
+
     def self.parse(format)
       index = 0
       big_endian = false
-      native = false
+      native = true
       if format.length > 0 && "@=<>!".include?(format[0, 1])
         marker = format[0, 1]
         big_endian = marker == ">" || marker == "!"
+        native = marker == "@"
         index = 1
       end
       fields = []
@@ -1944,25 +2000,32 @@ module Py
         index += 1
         if char == "s" || char == "p"
           size = count
-          fields << [char, size]
+          fields << [char, size, 1]
         elsif SIZES.key?(char)
-          count.times { fields << [char, SIZES[char]] }
+          size = native ? NATIVE_SIZES[char] : SIZES[char]
+          alignment = native && char != "x" && char != "c" && char != "?" ? size : 1
+          count.times { fields << [char, size, alignment] }
         elsif char == " "
           next
         else
           raise Py::ValueError, "bad char in struct format"
         end
       end
-      [fields, big_endian]
+      [fields, big_endian, native]
     end
 
     def self.pack(format, *values)
-      fields, big_endian = parse(format)
+      fields, big_endian, native = parse(format)
       out = ""
       value_index = 0
       fields.each do |field|
         char = field[0]
         size = field[1]
+        alignment = field[2]
+        if native && alignment > 1
+          padding = (alignment - (out.bytesize % alignment)) % alignment
+          out += "\x00" * padding
+        end
         if char == "x"
           out += "\x00"
           next
@@ -2006,13 +2069,17 @@ module Py
     end
 
     def self.unpack(format, data)
-      fields, big_endian = parse(format)
+      fields, big_endian, native = parse(format)
       raw = Py.binary_string(data)
       out = []
       offset = 0
       fields.each do |field|
         char = field[0]
         size = field[1]
+        alignment = field[2]
+        if native && alignment > 1
+          offset += (alignment - (offset % alignment)) % alignment
+        end
         if char == "x"
           offset += 1
           next
@@ -2048,9 +2115,13 @@ module Py
     end
 
     def self.calcsize(format)
-      fields, _ = parse(format)
+      fields, _, native = parse(format)
       total = 0
-      fields.each { |field| total += field[1] }
+      fields.each do |field|
+        alignment = field[2]
+        total += (alignment - (total % alignment)) % alignment if native && alignment > 1
+        total += field[1]
+      end
       total
     end
 
@@ -2506,9 +2577,9 @@ module Py
   end
 
   def self.truthy(value)
-    return false if value.nil? || value == false
+    return false if value.nil? || value.equal?(false)
     if value.is_a?(Integer) || value.is_a?(Float)
-      value != 0
+      (value <=> 0) != 0
     elsif value.is_a?(String)
       char_length(value) > 0
     elsif value.is_a?(Array) || value.is_a?(Hash) ||
@@ -2525,9 +2596,9 @@ module Py
   end
 
   def self.num(value)
-    if value == true
+    if value.equal?(true)
       1
-    elsif value == false
+    elsif value.equal?(false)
       0
     else
       value
@@ -2776,7 +2847,7 @@ module Py
       value = value.to_i
     elsif "eEfFgGn%".include?(type) &&
           !(value.is_a?(Integer) || value.is_a?(Float)) &&
-          value != true && value != false
+          !value.equal?(true) && !value.equal?(false)
       value = float(value)
     end
     format_value(value, spec)
@@ -3061,16 +3132,17 @@ module Py
       end
       return left == right
     end
-    truthy(a == b)
+    truthy(a.send(:==, b))
   end
 
   def self.ne(a, b)
+    return truthy(a.send("!=", b)) if custom_method?(a, "!=")
     !eq(a, b)
   end
 
   def self.numeric_pair?(a, b)
-    (a.is_a?(Integer) || a.is_a?(Float) || a == true || a == false) &&
-      (b.is_a?(Integer) || b.is_a?(Float) || b == true || b == false)
+    (a.is_a?(Integer) || a.is_a?(Float) || a.equal?(true) || a.equal?(false)) &&
+      (b.is_a?(Integer) || b.is_a?(Float) || b.equal?(true) || b.equal?(false))
   end
 
   def self.float_nan?(value)
@@ -3363,6 +3435,10 @@ module Py
   def self.to_array(value)
     if value.is_a?(Array)
       value
+    elsif value.is_a?(Py::Bytes)
+      result = []
+      value.each_byte { |byte| result << byte }
+      result
     elsif value.is_a?(String)
       utf8_chars(value)
     elsif value.is_a?(Py::Dict)
@@ -3384,6 +3460,22 @@ module Py
           result << value.next
         end
       rescue ::StopIteration
+      end
+      result
+    elsif custom_method?(value, "each")
+      result = []
+      value.each { |item| result << item }
+      result
+    elsif custom_method?(value, "[]")
+      result = []
+      index = 0
+      loop do
+        begin
+          result << getitem(value, index)
+        rescue Py::IndexError, Py::StopIteration
+          break
+        end
+        index += 1
       end
       result
     else
@@ -3605,12 +3697,18 @@ module Py
   end
 
   def self.getitem(value, index)
-    if index == true
+    if index.equal?(true)
       index = 1
-    elsif index == false
+    elsif index.equal?(false)
       index = 0
     end
     if index.is_a?(Py::Slice)
+      unless value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
+             value.is_a?(Py::Range) || value.is_a?(Py::MemoryView) ||
+             value.is_a?(Py::ArrayModule::ArrayType) || value.is_a?(NamedTupleBase) ||
+             value.is_a?(Py::Dict)
+        return value.send("[]", index) if value.respond_to?("[]")
+      end
       return getslice(value, index)
     end
     if value.is_a?(NamedTupleBase)
@@ -3847,9 +3945,9 @@ module Py
     end
     if value.nil?
       0
-    elsif value == true
+    elsif value.equal?(true)
       1
-    elsif value == false
+    elsif value.equal?(false)
       0
     elsif value.is_a?(Float)
       if value.nan?
@@ -3860,6 +3958,12 @@ module Py
       float_to_int(value)
     elsif value.is_a?(Integer)
       value
+    elsif custom_method?(value, "to_i")
+      converted = value.to_i
+      unless converted.is_a?(Integer)
+        raise Py::TypeError, "__int__ returned non-int"
+      end
+      converted
     else
       raise Py::TypeError, "int() argument must be a string, a bytes-like object or a number"
     end
@@ -3968,9 +4072,9 @@ module Py
   def self.float(value = 0.0)
     if value.is_a?(String)
       parse_float_string(value)
-    elsif value == true
+    elsif value.equal?(true)
       1.0
-    elsif value == false
+    elsif value.equal?(false)
       0.0
     elsif value.is_a?(Integer) || value.is_a?(Float)
       value.to_f
@@ -4375,8 +4479,7 @@ module Py
 
   def self.str(value = "", *rest)
     if value.is_a?(Py::BaseException)
-      return "" if value.py_args.empty?
-      return value.py_args.map { |part| str(part) }.join(", ")
+      return value.to_s
     elsif value.is_a?(PyDate) || value.is_a?(PyDatetime) || value.is_a?(PyTimedelta)
       value.inspect
     elsif value.is_a?(Py::EllipsisObject)
@@ -4389,9 +4492,9 @@ module Py
       return repr(value)
     elsif value.nil?
       "None"
-    elsif value == true
+    elsif value.equal?(true)
       "True"
-    elsif value == false
+    elsif value.equal?(false)
       "False"
     elsif value.is_a?(String)
       value
@@ -4472,9 +4575,9 @@ module Py
       end
     elsif value.nil?
       "None"
-    elsif value == true
+    elsif value.equal?(true)
       "True"
-    elsif value == false
+    elsif value.equal?(false)
       "False"
     elsif value.is_a?(Array)
       list_repr(value)
@@ -4748,7 +4851,7 @@ module Py
       parse_format_spec(spec)
     fill = "0" if zero && fill == " "
     if type == ""
-      if value.is_a?(Integer) || value == true || value == false
+      if value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
         type = "d"
       elsif value.is_a?(Float)
         if precision
@@ -4791,7 +4894,7 @@ module Py
       end
     elsif value.is_a?(Integer)
       negative = value < 0
-    elsif value == true || value == false
+    elsif value.equal?(true) || value.equal?(false)
       value = value ? 1 : 0
       negative = false
     end
@@ -5023,6 +5126,33 @@ module Py
     if object.is_a?(PyHostBridge::HostModule)
       return object.lookup(name)
     end
+    if name == "__name__"
+      return class_name(object) if object.is_a?(Class)
+      if object.is_a?(Module)
+        names = {
+          Py::Sys => "sys", Py::Errno => "errno", Py::Math => "math",
+          Py::GC => "gc", Py::Time => "time", Py::Struct => "struct",
+          Py::Binascii => "binascii", Py::IO => "io",
+          Py::Collections => "collections", Py::Types => "types",
+          Py::MicroPython => "micropython", Py::ArrayModule => "array",
+          Py::Builtins => "builtins", Unittest => "unittest"
+        }
+        return names[object] if names.key?(object)
+        label = object.name.to_s
+        return "" if label.empty?
+        return label.split("::").last.downcase
+      end
+    end
+    if object.is_a?(SysImplementation)
+      case name
+      when "name"
+        return object.name
+      when "version"
+        return object.version
+      when "cache_tag"
+        return object.cache_tag
+      end
+    end
     if object.is_a?(Py::BaseException)
       if name == "args"
         return Py.tuple(object.py_args)
@@ -5034,6 +5164,19 @@ module Py
         return object.py_suppress_context
       elsif name == "__traceback__"
         return object.py_traceback
+      elsif name == "value" && object.is_a?(Py::StopIteration)
+        return object.value
+      elsif object.is_a?(Py::OSError)
+        case name
+        when "errno"
+          return object.py_args[0]
+        when "strerror"
+          return object.py_args[1]
+        when "filename"
+          return object.py_args[2]
+        when "filename2"
+          return object.py_args[3]
+        end
       end
     end
     if object.is_a?(NamedTupleBase)
@@ -5055,20 +5198,28 @@ module Py
       return object.instance_variable_get(variable)
     end
     if object.is_a?(Module)
-      if object.instance_variable_defined?(variable)
-        stored = object.instance_variable_get(variable)
-        return stored
+      object.ancestors.each do |ancestor|
+        break if ancestor == Object
+        if ancestor.instance_variable_defined?(variable)
+          return ancestor.instance_variable_get(variable)
+        end
       end
     else
       klass = object.class
-      if klass.instance_variable_defined?(variable)
-        stored = klass.instance_variable_get(variable)
-        return stored.get(object) if stored.is_a?(PropertyObject)
-        return stored
+      klass.ancestors.each do |ancestor|
+        break if ancestor == Object
+        if ancestor.instance_variable_defined?(variable)
+          stored = ancestor.instance_variable_get(variable)
+          return stored.get(object) if stored.is_a?(PropertyObject)
+          return stored
+        end
       end
     end
     if object.is_a?(Py::Bytes)
       return Proc.new { |*parts| bytes_method(object, name, parts) }
+    end
+    if object.is_a?(Integer) && (name == "to_bytes" || name == "bit_length")
+      return Proc.new { |*parts| call_method(object, name, *parts) }
     end
     if object.is_a?(Class) && builtin_type_has_method?(object, name) &&
        !constant_name?(name)
@@ -5179,11 +5330,16 @@ module Py
     end
     klass = object.class
     variable = ("@" + name).to_sym
-    if !object.is_a?(Module) && klass.instance_variable_defined?(variable)
-      stored = klass.instance_variable_get(variable)
-      if stored.is_a?(PropertyObject)
-        stored.set(object, value)
-        return value
+    if !object.is_a?(Module)
+      klass.ancestors.each do |ancestor|
+        break if ancestor == Object
+        if ancestor.instance_variable_defined?(variable)
+          stored = ancestor.instance_variable_get(variable)
+          if stored.is_a?(PropertyObject)
+            stored.set(object, value)
+            return value
+          end
+        end
       end
     end
     if !object.is_a?(Module) && object.respond_to?("__py_property_" + name)
@@ -5207,41 +5363,59 @@ module Py
     return true if object.respond_to?(name)
     variable = ("@" + name).to_sym
     return true if object.instance_variable_defined?(variable)
+    deleted = ("@__py_deleted_" + name).to_sym
+    return false if object.instance_variable_defined?(deleted)
     if object.is_a?(Module)
-      return constant_name?(name) && object.const_defined?(name)
+      return true if constant_name?(name) && object.const_defined?(name)
+      return object.instance_methods.include?(name.to_sym)
     end
-    object.class.instance_variable_defined?(variable) ||
-      (constant_name?(name) && object.class.const_defined?(name))
+    object.class.ancestors.each do |ancestor|
+      break if ancestor == Object
+      return true if ancestor.instance_variable_defined?(variable)
+    end
+    constant_name?(name) && object.class.const_defined?(name)
   end
 
   def self.delattr(object, name)
     variable = ("@" + name).to_sym
     deleted = ("@__py_deleted_" + name).to_sym
-    if object.instance_variable_defined?(variable) || object.respond_to?(name)
-      object.remove_instance_variable(variable) if object.instance_variable_defined?(variable)
-      object.instance_variable_set(deleted, true)
-      return nil
-    end
-    klass = object.class
-    variable = ("@" + name).to_sym
-    if !object.is_a?(Module) && klass.instance_variable_defined?(variable)
-      stored = klass.instance_variable_get(variable)
-      if stored.is_a?(PropertyObject)
-        stored.delete(object)
+    if object.is_a?(Module)
+      if object.instance_variable_defined?(variable)
+        object.remove_instance_variable(variable)
         return nil
       end
-    end
-    if !object.is_a?(Module) && object.respond_to?("__py_property_" + name)
-      deleter_method = "__py_property_del_" + name
-      if object.respond_to?(deleter_method)
-        object.send(deleter_method)
+      if object.instance_methods(false).include?(name.to_sym)
+        object.send(:undef_method, name.to_sym)
         return nil
       end
-      raise Py::AttributeError, "can't delete attribute"
-    end
-    if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
-      object.send(:remove_const, name)
-      return nil
+      if constant_name?(name) && object.const_defined?(name)
+        object.send(:remove_const, name)
+        return nil
+      end
+    else
+      if object.instance_variable_defined?(variable)
+        object.remove_instance_variable(variable)
+        object.instance_variable_set(deleted, true)
+        return nil
+      end
+      raise Py::AttributeError, "attribute '" + name + "' was deleted" if object.instance_variable_defined?(deleted)
+      object.class.ancestors.each do |ancestor|
+        break if ancestor == Object
+        next unless ancestor.instance_variable_defined?(variable)
+        stored = ancestor.instance_variable_get(variable)
+        if stored.is_a?(PropertyObject)
+          stored.delete(object)
+          return nil
+        end
+      end
+      if object.respond_to?("__py_property_" + name)
+        deleter_method = "__py_property_del_" + name
+        if object.respond_to?(deleter_method)
+          object.send(deleter_method)
+          return nil
+        end
+        raise Py::AttributeError, "can't delete attribute"
+      end
     end
     raise Py::AttributeError, "'" + class_name(object.class) + "' object has no attribute '" + name + "'"
   end
@@ -5344,6 +5518,25 @@ module Py
     return value if value.respond_to?(:next) && !value.is_a?(String) &&
       !value.is_a?(Array) && !value.is_a?(Py::Tuple) && !value.is_a?(Py::Dict)
     return value.each if value.is_a?(Py::Bytes) || value.is_a?(Py::MemoryView)
+    if !value.is_a?(Array) && !value.is_a?(String) && !value.is_a?(Py::Tuple) &&
+       !value.is_a?(Py::Dict) && !value.is_a?(Py::Set) && !value.is_a?(Hash) &&
+       !value.is_a?(Py::Range)
+      return value.each if custom_method?(value, "each")
+      if custom_method?(value, "[]")
+        return Enumerator.new do |yielder|
+          index = 0
+          loop do
+            begin
+              item = getitem(value, index)
+            rescue Py::IndexError, Py::StopIteration
+              break
+            end
+            yielder << item
+            index += 1
+          end
+        end
+      end
+    end
     to_array(value).each
   end
 
@@ -5464,7 +5657,10 @@ module Py
       data = args[0]
       order = args.length > 1 ? args[1] : "big"
       signed = args.length > 2 ? args[2] : false
-      return Integer.from_bytes(data, order, signed)
+      return Py.from_bytes(data, order, signed)
+    end
+    if object.is_a?(Integer) && name == "bit_length"
+      return Py.int_bit_length(object)
     end
     if object.is_a?(Integer) && name == "to_bytes"
       length = args[0]
@@ -5504,7 +5700,7 @@ module Py
       data = args[0]
       order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
       signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
-      return Integer.from_bytes(data, order, signed)
+      return Py.from_bytes(data, order, signed)
     end
     if object.is_a?(String) && name == "format"
       return format_string(object, args, kwargs)
@@ -5562,7 +5758,10 @@ module Py
       data = args[0]
       order = args.length > 1 ? args[1] : "big"
       signed = args.length > 2 ? args[2] : false
-      return Integer.from_bytes(data, order, signed)
+      return Py.from_bytes(data, order, signed)
+    end
+    if object.is_a?(Integer) && name == "bit_length"
+      return Py.int_bit_length(object)
     end
     if object.is_a?(Integer) && name == "to_bytes"
       length = args.empty? ? nil : args[0]
@@ -5604,6 +5803,21 @@ module Py
     if object.is_a?(PyHostBridge::HostModule)
       attribute = object.lookup(name)
       return PyCall.call(attribute, args, Py::Dict.new)
+    end
+    if !object.is_a?(Module)
+      variable = ("@" + name).to_sym
+      if object.instance_variable_defined?(variable)
+        return call(object.instance_variable_get(variable), args)
+      end
+    end
+    if !object.is_a?(Module) && object.respond_to?(name)
+      begin
+        return object.send(name, *args)
+      rescue Py::Exception => error
+        raise error
+      rescue => error
+        raise Py::TypeError, error.to_s
+      end
     end
     if object.respond_to?("__getattr__")
       attribute = object.send("__getattr__", name)
@@ -5734,10 +5948,10 @@ module Py
       sub = bytes_sub(value, args[0])
       start = args.length > 1 && !args[1].nil? ? args[1] : 0
       stop = args.length > 2 && !args[2].nil? ? args[2] : raw.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += raw.length if start < 0
       stop += raw.length if stop < 0
       start = 0 if start < 0
@@ -5755,10 +5969,10 @@ module Py
       sub = bytes_sub(value, args[0])
       start = args.length > 1 && !args[1].nil? ? args[1] : 0
       stop = args.length > 2 && !args[2].nil? ? args[2] : raw.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += raw.length if start < 0
       stop += raw.length if stop < 0
       start = 0 if start < 0
@@ -5929,6 +6143,9 @@ module Py
       return bytes_kind(value, parts.map { |part| String.new(part) }.join(raw))
     when "partition", "rpartition"
       raise Py::TypeError, "partition() takes exactly one argument" if args.empty?
+      unless args[0].is_a?(Py::Bytes)
+        raise Py::TypeError, "a bytes-like object is required"
+      end
       separator = bytes_sub(value, args[0])
       raise Py::ValueError, "empty separator" if separator.length == 0
       position = name == "partition" ? raw.index(separator) : raw.rindex(separator)
@@ -6076,12 +6293,20 @@ module Py
       prefixes = args[0]
       prefixes = Py.list(prefixes) if prefixes.is_a?(Py::Tuple)
       prefixes = [prefixes] unless prefixes.is_a?(Array)
+      prefixes.each do |prefix|
+        unless prefix.is_a?(String) && !prefix.is_a?(Py::Bytes)
+          raise Py::TypeError, name + " first arg must be str or a tuple of str"
+        end
+      end
       start = args.length > 1 && !args[1].nil? ? args[1] : 0
       stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      unless start.is_a?(Integer) && stop.is_a?(Integer)
+        raise Py::TypeError, "slice indices must be integers or None"
+      end
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += value.length if start < 0
       stop += value.length if stop < 0
       start = 0 if start < 0
@@ -6095,12 +6320,18 @@ module Py
       false
     when "find", "rfind", "index", "rindex"
       needle = args[0]
+      unless needle.is_a?(String) && !needle.is_a?(Py::Bytes)
+        raise Py::TypeError, name + "() argument must be str"
+      end
       start = args.length > 1 && !args[1].nil? ? args[1] : 0
       stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      unless start.is_a?(Integer) && stop.is_a?(Integer)
+        raise Py::TypeError, "slice indices must be integers or None"
+      end
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += value.length if start < 0
       stop += value.length if stop < 0
       start = 0 if start < 0
@@ -6116,12 +6347,18 @@ module Py
       found + start
     when "count"
       needle = args[0]
+      unless needle.is_a?(String) && !needle.is_a?(Py::Bytes)
+        raise Py::TypeError, "count() argument must be str"
+      end
       start = args.length > 1 && !args[1].nil? ? args[1] : 0
       stop = args.length > 2 && !args[2].nil? ? args[2] : value.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      unless start.is_a?(Integer) && stop.is_a?(Integer)
+        raise Py::TypeError, "slice indices must be integers or None"
+      end
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += value.length if start < 0
       stop += value.length if stop < 0
       start = 0 if start < 0
@@ -6142,7 +6379,29 @@ module Py
         end
       end
       count
+    when "partition", "rpartition"
+      raise Py::TypeError, name + "() takes exactly one argument" if args.empty?
+      separator = args[0]
+      unless separator.is_a?(String) && !separator.is_a?(Py::Bytes)
+        raise Py::TypeError, name + "() argument must be str"
+      end
+      separator = String.new(separator)
+      raise Py::ValueError, "empty separator" if separator.length == 0
+      position = name == "partition" ? value.index(separator) : value.rindex(separator)
+      if position.nil?
+        if name == "partition"
+          return Py.tuple([value, "", ""])
+        end
+        return Py.tuple(["", "", value])
+      end
+      left = value[0, position]
+      right = value[position + separator.length, value.length - position - separator.length]
+      Py.tuple([left, separator, right])
     when "replace"
+      unless args.length == 2 && args[0].is_a?(String) && !args[0].is_a?(Py::Bytes) &&
+             args[1].is_a?(String) && !args[1].is_a?(Py::Bytes)
+        raise Py::TypeError, "replace() argument must be str"
+      end
       value.gsub(args[0], args[1])
     when "isdigit", "isdecimal", "isnumeric"
       all_chars(value, "digit")
@@ -6370,10 +6629,10 @@ module Py
       needle = args[0]
       start = args.length > 1 ? args[1] : 0
       stop = args.length > 2 ? args[2] : value.length
-      start = 1 if start == true
-      start = 0 if start == false
-      stop = 1 if stop == true
-      stop = 0 if stop == false
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
       start += value.length if start < 0
       stop += value.length if stop < 0
       start = 0 if start < 0
@@ -6503,7 +6762,7 @@ module Py
   end
 
   def self.sorted(value, reverse = false)
-    unless reverse == true || reverse == false
+    unless reverse.equal?(true) || reverse.equal?(false)
       raise Py::TypeError, "sorted() takes 1 positional argument"
     end
     begin
@@ -6518,6 +6777,23 @@ module Py
   end
 
   def self.reversed(value)
+    if custom_method?(value, "__reversed__")
+      return value.send("__reversed__")
+    end
+    unless value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
+           value.is_a?(Py::Bytes) || value.is_a?(Py::Range) ||
+           value.is_a?(Py::MemoryView) || value.is_a?(Py::Dict) ||
+           value.is_a?(Py::Set) || value.is_a?(Hash)
+      if custom_method?(value, "length") && custom_method?(value, "[]")
+        result = []
+        index = len(value) - 1
+        while index >= 0
+          result << getitem(value, index)
+          index -= 1
+        end
+        return result.each
+      end
+    end
     to_array(value).reverse.each
   end
 
@@ -6559,7 +6835,7 @@ module Py
   end
 
   def self.round(value, ndigits = nil)
-    value = (value ? 1 : 0) if value == true || value == false
+    value = (value ? 1 : 0) if value.equal?(true) || value.equal?(false)
     if ndigits.nil?
       return value if value.is_a?(Integer)
       raise Py::ValueError, "cannot convert float NaN to integer" if value.is_a?(Float) && value.nan?
@@ -6567,8 +6843,8 @@ module Py
       return round_to_integer(value)
     end
     if value.is_a?(Integer)
-      ndigits = 0 if ndigits == false
-      ndigits = 1 if ndigits == true
+      ndigits = 0 if ndigits.equal?(false)
+      ndigits = 1 if ndigits.equal?(true)
       return value if ndigits >= 0
       scale = 10 ** (-ndigits)
       quotient = value / scale
@@ -6674,10 +6950,10 @@ module Py
       return value.is_a?(Py::Tuple)
     end
     if classes == Py::Bool
-      return value == true || value == false
+      return value.equal?(true) || value.equal?(false)
     end
     if classes == Integer
-      return value.is_a?(Integer) || value == true || value == false
+      return value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
     end
     if classes == Float
       return value.is_a?(Float)
@@ -6739,7 +7015,7 @@ module Py
     end
     value = args[0]
     return Py::TypeMeta if value.is_a?(Class)
-    return Py::Bool if value == true || value == false
+    return Py::Bool if value.equal?(true) || value.equal?(false)
     value.class
   end
 
@@ -7454,9 +7730,9 @@ module Json
   def self.dump_value(value, sort_keys)
     if value.nil?
       "null"
-    elsif value == true
+    elsif value.equal?(true)
       "true"
-    elsif value == false
+    elsif value.equal?(false)
       "false"
     elsif value.is_a?(String)
       quote_json(value)
