@@ -1,5 +1,6 @@
 /bin/
 .cache/
+.gitea_token
 *.mrb
 *.test
 /dist/
