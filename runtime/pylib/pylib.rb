@@ -408,9 +408,23 @@ module Py
   class Dict
     include Enumerable
 
-    def initialize
+    def initialize(source = nil)
       @values = {}
       @keys = []
+      unless source.nil?
+        if source.is_a?(Py::Dict)
+          source.each { |key| self[key] = source[key] }
+        elsif source.is_a?(Hash)
+          source.each { |key, item| self[key] = item }
+        else
+          entries = Py.to_array(source)
+          entries.each do |entry|
+            pair = Py.to_array(entry)
+            raise Py::ValueError, "dictionary update sequence element has length " + pair.length.to_s + "; 2 is required" if pair.length != 2
+            self[pair[0]] = pair[1]
+          end
+        end
+      end
     end
 
     def update(*args)
@@ -3343,7 +3357,14 @@ module Py
     elsif container.is_a?(Py::Set)
       container.include?(item)
     elsif container.is_a?(Py::Bytes)
-      container.include?(item)
+      if item.is_a?(Integer)
+        container.each_byte { |byte| return true if byte == item }
+        return false
+      elsif item.is_a?(Py::Bytes)
+        return String.new(container).include?(String.new(item))
+      else
+        raise Py::TypeError, "a bytes-like object is required"
+      end
     elsif container.is_a?(String)
       container.include?(item)
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
@@ -3904,6 +3925,18 @@ module Py
   end
 
   def self.range(a = nil, b = nil, c = nil)
+    if a.nil?
+      raise Py::TypeError, "range expected at least 1 argument, got 0"
+    end
+    [a, b, c].each do |value|
+      next if value.nil?
+      unless value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
+        raise Py::TypeError, "'" + class_name(value.class) + "' object cannot be interpreted as an integer"
+      end
+    end
+    a = num(a)
+    b = num(b) unless b.nil?
+    c = num(c) unless c.nil?
     if b.nil? && c.nil?
       return Py::Range.new(0, a, 1)
     elsif c.nil?
@@ -5053,8 +5086,17 @@ module Py
       return items
     end
     if name == "enumerate"
-      start = kwargs.key?("start") ? kwargs["start"] : 0
-      return enumerate(args[0], start)
+      value = kwargs.key?("iterable") ? kwargs["iterable"] : (args.length > 0 ? args[0] : nil)
+      start = kwargs.key?("start") ? kwargs["start"] : (args.length > 1 ? args[1] : 0)
+      raise Py::TypeError, "enumerate() missing required argument 'iterable'" if value.nil?
+      raise Py::TypeError, "enumerate() takes at most 2 arguments" if args.length > 2
+      return enumerate(value, start)
+    end
+    if name == "range"
+      raise Py::TypeError, "range() takes no keyword arguments" unless kwargs.length == 0
+      raise Py::TypeError, "range expected at least 1 argument" if args.empty?
+      raise Py::TypeError, "range expected at most 3 arguments" if args.length > 3
+      return range(*args)
     end
     if name == "sum"
       start = kwargs.key?("start") ? kwargs["start"] : 0
@@ -5601,12 +5643,29 @@ module Py
     raise Py::OSError, "file access is not available in this runtime"
   end
 
-  def self.dir(value)
-    if value.respond_to?(:methods)
-      value.methods.map { |name| name.to_s }
-    else
-      []
+  def self.dir(value = nil)
+    if value.nil?
+      return ["__name__"]
     end
+    names = []
+    if value.is_a?(Module)
+      names.concat(value.methods(false).map { |name| name.to_s })
+      value.ancestors.each do |ancestor|
+        break if ancestor == Object
+        names.concat(ancestor.instance_methods(false).map { |name| name.to_s })
+        names.concat(ancestor.private_instance_methods(false).map { |name| name.to_s })
+      end
+      names.concat(value.constants.map { |name| name.to_s })
+    else
+      names.concat(value.instance_variables.map { |name| name.to_s.sub("@", "") })
+      value.class.ancestors.each do |ancestor|
+        break if ancestor == Object
+        names.concat(ancestor.instance_methods(false).map { |name| name.to_s })
+        names.concat(ancestor.private_instance_methods(false).map { |name| name.to_s })
+      end
+    end
+    names = names.map { |name| name == "initialize" ? "__init__" : name }
+    names.uniq.sort
   end
 
   def self.object
