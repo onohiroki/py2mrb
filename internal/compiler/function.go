@@ -57,6 +57,9 @@ func (c *Compiler) compileFunctionDef(parent *scope, def *ast.FunctionDef, inCla
 	}
 	asStatic := decorator == "staticmethod"
 	asClass := decorator == "classmethod"
+	if inClass && def.Name == "__new__" && !asClass {
+		asStatic = true
+	}
 	child := c.compileFunction(parent, def, inClass && !asStatic)
 	if child == nil {
 		return

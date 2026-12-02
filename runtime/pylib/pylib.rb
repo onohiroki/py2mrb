@@ -2852,7 +2852,17 @@ module Py
       return pad_formatted("", "", body, fill, align, width || 0, false)
     end
     if type == "c"
-      body = value.is_a?(Integer) ? value.chr : str(value)
+      if value.equal?(true) || value.equal?(false) || value.is_a?(Integer)
+        iv = value.equal?(true) ? 1 : (value.equal?(false) ? 0 : value)
+        raise Py::OverflowError, "%c arg not in range(0x110000)" if iv < 0 || iv > 0x10FFFF
+        body = iv.chr
+      elsif value.is_a?(String) || value.is_a?(Py::Bytes)
+        s = value.is_a?(Py::Bytes) ? String.new(value) : value
+        raise Py::TypeError, "%c requires int or char" if s.length != 1
+        body = s
+      else
+        raise Py::TypeError, "%c requires int or char"
+      end
       fill = flags.include?("0") && !flags.include?("-") ? "0" : " "
       align = flags.include?("-") ? "<" : nil
       return pad_formatted("", "", body, fill, align, width || 0, false)
@@ -2890,10 +2900,11 @@ module Py
 
   def self.format_percent(format, values, bytes_mode = false)
     mapping = nil
+    mapping_used = false
     if values.is_a?(Py::Dict)
       mapping = values
       args = [values]
-    elsif values.is_a?(Array) || values.is_a?(Py::Tuple)
+    elsif values.is_a?(Py::Tuple)
       args = values.to_a
     else
       args = [values]
@@ -2910,30 +2921,45 @@ module Py
         next
       end
       index += 1
-      if index < length && format[index, 1] == "%"
+      if index >= length
+        raise Py::ValueError, "incomplete format"
+      end
+      if format[index, 1] == "%"
         out += "%"
         index += 1
         next
       end
-      value = nil
-      if index < length && format[index, 1] == "(" && mapping
+      # Parse mapping key if present
+      key = nil
+      if index < length && format[index, 1] == "("
         close = format.index(")", index)
+        raise Py::ValueError, "incomplete format key" if close.nil?
         key = format[index + 1, close - index - 1]
-        value = mapping[key]
         index = close + 1
-      else
-        value = args[arg_index]
-        arg_index += 1
       end
+      # Parse flags
       flags = ""
       while index < length && "-+ 0#".include?(format[index, 1])
         flags += format[index, 1]
         index += 1
       end
+      # Parse width
       width = nil
       if index < length && format[index, 1] == "*"
-        width = args[arg_index]
+        if mapping_used || !key.nil?
+          raise Py::TypeError, "format requires a mapping"
+        end
+        raise Py::TypeError, "not enough arguments for format string" if arg_index >= args.length
+        w = args[arg_index]
         arg_index += 1
+        unless w.is_a?(Integer) || w.equal?(true) || w.equal?(false)
+          raise Py::TypeError, "* wants int"
+        end
+        width = w.equal?(true) ? 1 : (w.equal?(false) ? 0 : w.to_i)
+        if width < 0
+          flags += "-" unless flags.include?("-")
+          width = -width
+        end
         index += 1
       else
         start = index
@@ -2942,27 +2968,58 @@ module Py
         end
         width = format[start, index - start].to_i if index > start
       end
+      # Parse precision
       precision = nil
       if index < length && format[index, 1] == "."
         index += 1
         if index < length && format[index, 1] == "*"
-          precision = args[arg_index]
+          if mapping_used || !key.nil?
+            raise Py::TypeError, "format requires a mapping"
+          end
+          raise Py::TypeError, "not enough arguments for format string" if arg_index >= args.length
+          p = args[arg_index]
           arg_index += 1
+          unless p.is_a?(Integer) || p.equal?(true) || p.equal?(false)
+            raise Py::TypeError, "* wants int"
+          end
+          precision = p.equal?(true) ? 1 : (p.equal?(false) ? 0 : p.to_i)
+          precision = nil if precision < 0
           index += 1
         else
           start = index
           while index < length && spec_digit?(format[index, 1])
             index += 1
           end
-          precision = format[start, index - start].to_i
+          precision = index > start ? format[start, index - start].to_i : 0
         end
       end
-      type = "s"
-      if index < length
-        type = format[index, 1]
-        index += 1
+      # Parse type
+      raise Py::ValueError, "incomplete format" if index >= length
+      type = format[index, 1]
+      index += 1
+      unless "diouxXeEfFgGcrsa%".include?(type)
+        raise Py::ValueError, "unsupported format character '" + type + "' (0x" + type.ord.to_s(16) + ") at index " + (index - 1).to_s
+      end
+      # Resolve value
+      if !key.nil?
+        raise Py::TypeError, "format requires a mapping" if mapping.nil?
+        mapping_used = true
+        unless mapping.respond_to?(:key?) ? mapping.key?(key) : mapping.respond_to?(:include?) ? mapping.include?(key) : true
+          raise Py::KeyError.new(key)
+        end
+        value = mapping[key]
+      else
+        if mapping_used
+          raise Py::TypeError, "not enough arguments for format string"
+        end
+        raise Py::TypeError, "not enough arguments for format string" if arg_index >= args.length
+        value = args[arg_index]
+        arg_index += 1
       end
       out += percent_value(value, type, flags, width, precision, bytes_mode)
+    end
+    if mapping.nil? && arg_index < args.length
+      raise Py::TypeError, "not all arguments converted during string formatting"
     end
     out
   end
@@ -4244,6 +4301,25 @@ module Py
     cls.to_s
   end
 
+  def self.class_repr_name(cls)
+    name = class_name(cls)
+    return name if name.include?(".")
+    # Built-in types keep short names
+    return name if cls == Integer || cls == Float || cls == String || cls == Array ||
+                   cls == Py::Dict || cls == Py::Bytes || cls == Py::ByteArray ||
+                   cls == Py::Tuple || cls == Py::Set || cls == Py::FrozenSet ||
+                   cls == Py::MemoryView || cls == NilClass || cls == TrueClass ||
+                   cls == FalseClass || cls == Py::Bool || cls == Py::TypeMeta ||
+                   cls == Py::EllipsisObject || cls == PyGenerator || cls == PyDate ||
+                   cls == PyDatetime || cls == PyTimedelta || cls == PropertyObject ||
+                   cls == RePatternObject || cls == ReMatchObject
+    # Py:: built-in exceptions keep short names
+    if cls.is_a?(Class) && cls.to_s.start_with?("Py::")
+      return name
+    end
+    "__main__." + name
+  end
+
   def self.byte_value(value)
     unless value.is_a?(Integer)
       raise Py::TypeError, "'" + class_name(value.class) + "' object cannot be interpreted as an integer"
@@ -4570,7 +4646,7 @@ module Py
     elsif value.is_a?(Method) || value.is_a?(Proc)
       repr(value)
     elsif value.is_a?(Class)
-      "<class '" + class_name(value) + "'>"
+      "<class '" + class_repr_name(value) + "'>"
     else
       if custom_method?(value, "to_s")
         value.to_s
@@ -4653,7 +4729,7 @@ module Py
     elsif value.is_a?(Py::MemoryView)
       value.to_s
     elsif value.is_a?(Class)
-      "<class '" + class_name(value) + "'>"
+      "<class '" + class_repr_name(value) + "'>"
     elsif value.is_a?(Method) || value.is_a?(Proc)
       "<function " + (value.respond_to?(:name) ? value.name.to_s : "lambda") + ">"
     else
@@ -5133,6 +5209,13 @@ module Py
   end
 
   def self.raise_(exception)
+    if exception.is_a?(Class)
+      if exception <= Py::BaseException
+        exception = exception.new
+      else
+        raise Py::TypeError, "exceptions must derive from BaseException"
+      end
+    end
     if exception.is_a?(Py::BaseException)
       if exception.py_context.nil?
         exception.py_context = PyCall.current_exception
@@ -5140,10 +5223,7 @@ module Py
       PyCall.annotate(exception)
       raise exception
     end
-    if exception.is_a?(Class) || exception.is_a?(Exception)
-      raise exception
-    end
-    raise Py::Exception, str(exception)
+    raise Py::TypeError, "exceptions must derive from BaseException"
   end
 
   def self.reraise
@@ -5673,7 +5753,7 @@ module Py
   end
 
   def self.call(callable, args)
-    return callable.new(*args) if callable.is_a?(Class)
+    return PyCall.instantiate_class(callable, args, Py::Dict.new) if callable.is_a?(Class)
     begin
       callable.call(*args)
     rescue PY2MRB_MATH_DOMAIN_ERROR => error
@@ -6184,7 +6264,7 @@ module Py
           parts = []
           stop = raw.length
           split_count = 0
-          while maxsplit < 0 || split_count < maxsplit
+          while (maxsplit < 0 || split_count < maxsplit) && stop > 0
             found = raw.rindex(separator, stop - 1)
             break if found.nil?
             parts.unshift(raw[found + separator.length, stop - found - separator.length])
@@ -6420,7 +6500,7 @@ module Py
           parts = []
           stop = value.length
           split_count = 0
-          while maxsplit < 0 || split_count < maxsplit
+          while (maxsplit < 0 || split_count < maxsplit) && stop > 0
             found = value.rindex(separator, stop - 1)
             break if found.nil?
             parts.unshift(value[found + separator.length, stop - found - separator.length])
@@ -8607,12 +8687,19 @@ class PyGenerator
     exception = if exception_type.is_a?(Py::BaseException)
       exception_type
     elsif exception_type.is_a?(Class)
-      if value.nil?
-        exception_type.new
-      elsif value.is_a?(exception_type)
-        value
+      if exception_type <= Py::BaseException
+        if !value.nil? && value.is_a?(exception_type)
+          value
+        else
+          inst_args = value.nil? ? [] : [value]
+          inst = PyCall.instantiate_class(exception_type, inst_args, {})
+          unless inst.is_a?(Py::BaseException)
+            raise Py::TypeError, "calling " + Py.repr(exception_type) + " should have returned an instance of BaseException, not " + Py.class_name(inst.class)
+          end
+          inst
+        end
       else
-        exception_type.new(value)
+        raise Py::TypeError, "exceptions must derive from BaseException"
       end
     else
       GeneratorThrownValue.new(exception_type.to_s)
@@ -9937,18 +10024,53 @@ module PyCall
     raise exception
   end
 
-  def self.call(callable, args, kwargs)
+  def self.instantiate_class(callable, args, kwargs)
+    has_custom_new = callable.respond_to?(:__new__) && custom_method(callable, "__new__")
+    if has_custom_new
+      if kwargs.length == 0
+        obj = callable.__new__(callable, *args)
+      else
+        obj = callable.__new__(callable, *args, Kwargs.new(kwargs))
+      end
+      if obj.is_a?(callable)
+        init = nil
+        begin
+          init = obj.method(:initialize)
+        rescue
+          init = nil
+        end
+        if init && init.owner != Object && init.owner != Kernel && init.owner != BasicObject
+          if kwargs.length == 0
+            init.call(*args)
+          else
+            params = init.parameters
+            if params.length == 1 && params[0][0] == :rest
+              init.call(*(args + [Kwargs.new(kwargs)]))
+            else
+              init.call(*bind_native_params(params, args, kwargs))
+            end
+          end
+        end
+      end
+      return obj
+    end
     if kwargs.length == 0
-      return callable.new(*args) if callable.is_a?(Class)
+      return callable.new(*args)
+    end
+    params = callable.instance_method(:initialize).parameters
+    if params.length == 1 && params[0][0] == :rest
+      return callable.new(*(args + [Kwargs.new(kwargs)]))
+    end
+    callable.new(*bind_native_params(params, args, kwargs))
+  end
+
+  def self.call(callable, args, kwargs)
+    if callable.is_a?(Class)
+      return instantiate_class(callable, args, kwargs)
+    end
+    if kwargs.length == 0
       return Py.call(callable, args) if callable.is_a?(Method)
       return callable.call(*args)
-    end
-    if callable.is_a?(Class)
-      params = callable.instance_method(:initialize).parameters
-      if params.length == 1 && params[0][0] == :rest
-        return callable.new(*(args + [Kwargs.new(kwargs)]))
-      end
-      return callable.new(*bind_native_params(params, args, kwargs))
     end
     if callable.is_a?(Method)
       receiver = callable.receiver

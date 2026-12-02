@@ -620,13 +620,11 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 	}
 	if _, isLocal := s.locals[name]; !isLocal {
 		if s.info.classes[name] {
-			base := s.alloc(1 + len(args))
-			s.emit(bytecode.OpGETCONST, uint32(base), s.sym(s.className(name)))
-			for i, arg := range args {
-				c.compileExpr(s, arg, base+1+i)
-			}
-			s.emit(bytecode.OpSEND, uint32(base), s.sym("new"), uint32(len(args)))
-			s.emitMove(dst, base)
+			callee := s.alloc(1)
+			s.emit(bytecode.OpGETCONST, uint32(callee), s.sym(s.className(name)))
+			argArray := c.buildArgsArray(s, args)
+			kwDict := c.buildKwargsDict(s, nil)
+			c.emitModuleCall(s, "PyCall", "call", []int{callee, argArray, kwDict}, dst)
 			return
 		}
 		if exceptionNames[name] && !s.info.globals[name] {
