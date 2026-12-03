@@ -80,6 +80,12 @@ module Py
             end
           end
         end
+        if obj.is_a?(Class) && ancestor.respond_to?(:singleton_class) && ancestor.singleton_class.method_defined?(sym)
+          begin
+            return ancestor.singleton_class.instance_method(sym).bind(obj)
+          rescue
+          end
+        end
         var = ("@" + name).to_sym
         if ancestor.instance_variable_defined?(var)
           return ancestor.instance_variable_get(var)
@@ -5449,6 +5455,20 @@ module Py
         return "" if label.empty?
         return label.split("::").last.downcase
       end
+    end
+    if name == "__bases__" && object.is_a?(Class)
+      if object == Object || object == BasicObject
+        return Py.tuple([])
+      end
+      if object.instance_variable_defined?(:@__py_bases__)
+        bases = object.instance_variable_get(:@__py_bases__)
+        return Py.tuple(bases.to_a)
+      end
+      sup = object.superclass
+      if sup.nil? || sup == BasicObject
+        return Py.tuple([])
+      end
+      return Py.tuple([sup])
     end
     if object.is_a?(SysImplementation)
       case name
