@@ -310,6 +310,9 @@ module Py
     end
 
     def each
+      unless block_given?
+        return Enumerator.new { |y| each { |x| y << x } }
+      end
       index = 0
       while index < size
         yield getbyte(index)
@@ -931,6 +934,9 @@ module Py
     end
 
     def each
+      unless block_given?
+        return Enumerator.new { |y| each { |x| y << x } }
+      end
       index = 0
       while index < length
         yield self[index]
@@ -1085,6 +1091,9 @@ module Py
     end
 
     def each
+      unless block_given?
+        return Enumerator.new { |y| each { |x| y << x } }
+      end
       value = @first
       if @step > 0
         while value < @last
@@ -7904,6 +7913,7 @@ class NamedTupleBase < Py::Tuple
   end
 
   def each
+    return @values.each unless block_given?
     @values.each { |value| yield value }
     self
   end
@@ -8401,6 +8411,7 @@ module EnumShim
     end
 
     def each
+      return @members.each unless block_given?
       @members.each { |member| yield member }
     end
 
@@ -8864,6 +8875,9 @@ class PyGenerator
   end
 
   def each
+    unless block_given?
+      return Enumerator.new { |y| each { |x| y << x } }
+    end
     while true
       begin
         value = py_next
