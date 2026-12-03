@@ -23,6 +23,90 @@ module Py
   end
   Ellipsis ||= EllipsisObject.new
 
+  class SuperObject
+    attr_reader :__thisclass__, :__self__, :__self_class__
+
+    def initialize(thisclass, obj, obj_type)
+      @__thisclass__ = thisclass
+      @__self__ = obj
+      @__self_class__ = obj_type
+    end
+
+    def py_getattr(name)
+      thisclass = @__thisclass__
+      obj = @__self__
+      obj_type = @__self_class__
+      return thisclass if name == "__thisclass__"
+      return obj if name == "__self__"
+      return obj_type if name == "__self_class__"
+      search_type = obj_type.nil? ? thisclass : obj_type
+      ancestors = search_type.ancestors
+      start = ancestors.index(thisclass)
+      if start.nil?
+        start = -1
+        ancestors.each_with_index { |a, i| start = i if a == thisclass }
+        start = nil if start < 0
+      end
+      search = start.nil? ? ancestors : ancestors[(start + 1)..-1]
+      search ||= []
+      sym = name.to_sym
+      prop_name = "__py_property_" + name
+      prop_sym = prop_name.to_sym
+      search.each do |ancestor|
+        break if ancestor == Object || ancestor == Kernel || ancestor == BasicObject
+        if ancestor.respond_to?(prop_sym)
+          if obj.nil? || obj.is_a?(Class)
+            return ancestor.method(prop_sym).call
+          end
+          begin
+            return ancestor.instance_method(prop_sym).bind(obj).call
+          rescue
+            return ancestor.method(prop_sym).call
+          end
+        end
+        if ancestor.method_defined?(sym) || (ancestor.respond_to?(:private_method_defined?) && ancestor.private_method_defined?(sym))
+          m = ancestor.instance_method(sym) rescue nil
+          if m
+            if obj && !obj.is_a?(Class)
+              begin
+                return m.bind(obj)
+              rescue
+              end
+            elsif obj.is_a?(Class)
+              begin
+                return obj.method(sym)
+              rescue
+              end
+            end
+          end
+        end
+        var = ("@" + name).to_sym
+        if ancestor.instance_variable_defined?(var)
+          return ancestor.instance_variable_get(var)
+        end
+      end
+      if obj && !obj.is_a?(Class)
+        begin
+          return Py.getattr_required(obj, name)
+        rescue Py::AttributeError
+        end
+      end
+      raise Py::AttributeError, "'super' object has no attribute '" + name + "'"
+    end
+
+    def to_s
+      if @__self__.nil?
+        "<super: <class '" + Py.class_name(@__thisclass__) + "'>, NULL>"
+      else
+        "<super: <class '" + Py.class_name(@__thisclass__) + "'>, <" + Py.class_name(@__self_class__) + " object>>"
+      end
+    end
+
+    def inspect
+      to_s
+    end
+  end
+
   class BaseException < StandardError
     def initialize(*parts)
       @py_args = parts
@@ -5200,6 +5284,10 @@ module Py
         return args[0].to_i(kwargs["base"])
       end
     end
+    if name == "super"
+      raise Py::TypeError, "super() takes no keyword arguments" unless kwargs.length == 0
+      return PyCall.super_(*args)
+    end
     dispatch = name == "print" ? "print_" : name
     send(dispatch, *args)
   end
@@ -5277,6 +5365,9 @@ module Py
   end
 
   def self.getattr_required(object, name)
+    if object.is_a?(Py::SuperObject)
+      return object.py_getattr(name)
+    end
     if object.is_a?(PyHostBridge::HostModule)
       return object.lookup(name)
     end
@@ -5474,6 +5565,9 @@ module Py
     unless name.is_a?(String) && !name.is_a?(Py::Bytes)
       raise Py::TypeError, "attribute name must be a string"
     end
+    if object.is_a?(Py::SuperObject)
+      raise Py::AttributeError, "readonly attribute"
+    end
     if object.is_a?(NamedTupleBase)
       raise Py::AttributeError, "can't set attribute"
     end
@@ -5541,6 +5635,9 @@ module Py
   def self.delattr(object, name)
     unless name.is_a?(String) && !name.is_a?(Py::Bytes)
       raise Py::TypeError, "attribute name must be a string"
+    end
+    if object.is_a?(Py::SuperObject)
+      raise Py::AttributeError, "readonly attribute"
     end
     variable = ("@" + name).to_sym
     deleted = ("@__py_deleted_" + name).to_sym
@@ -5769,6 +5866,10 @@ module Py
 
 
   def self.call_method_kw(object, name, args, kwargs)
+    if object.is_a?(Py::SuperObject)
+      attr = object.py_getattr(name)
+      return PyCall.call(attr, args, kwargs)
+    end
     if object.is_a?(Array) && name == "sort"
       kwargs.keys.each do |key|
         unless key == "key" || key == "reverse"
@@ -5903,6 +6004,10 @@ module Py
   end
 
   def self.call_method(object, name, *args)
+    if object.is_a?(Py::SuperObject)
+      attr = object.py_getattr(name)
+      return PyCall.call(attr, args, Py::Dict.new)
+    end
     if object.is_a?(Py::Dict) && name == "__delitem__"
       return object.delete(args[0])
     end
@@ -9687,6 +9792,36 @@ module PyCall
   def self.split_names(text)
     return [] if text.nil? || text == ""
     text.split("\x00")
+  end
+
+  def self.super_(*args)
+    if args.length == 0
+      raise Py::RuntimeError, "super(): no arguments"
+    end
+    if args.length > 2
+      raise Py::TypeError, "super() takes at most 2 arguments (" + args.length.to_s + " given)"
+    end
+    type = args[0]
+    unless type.is_a?(Class)
+      raise Py::TypeError, "super() argument 1 must be a type, not " + Py.class_name(type.class)
+    end
+    if args.length == 1
+      return Py::SuperObject.new(type, nil, nil)
+    end
+    obj = args[1]
+    obj_type = nil
+    if obj.is_a?(Class)
+      unless Py.issubclass(obj, type)
+        raise Py::TypeError, "super(type, obj): obj must be an instance or subtype of type"
+      end
+      obj_type = obj
+    else
+      unless Py.isinstance(obj, type)
+        raise Py::TypeError, "super(type, obj): obj must be an instance or subtype of type"
+      end
+      obj_type = obj.class
+    end
+    Py::SuperObject.new(type, obj, obj_type)
   end
 
   def self.bind(rest, positional_names, keyword_names, has_varargs, has_kwargs)
