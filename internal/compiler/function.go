@@ -650,6 +650,21 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	}
 	index := parent.irep.AddChild(child)
 	parent.emit(bytecode.OpEXEC, uint32(base), uint32(index))
+	if len(def.Bases) > 1 {
+		basesArr := parent.alloc(1)
+		parent.emit(bytecode.OpARRAY, uint32(basesArr), 0)
+		for _, b := range def.Bases {
+			if name, ok := b.(*ast.Name); ok && name.Id == "object" {
+				continue
+			}
+			bv := parent.alloc(1)
+			c.compileExpr(parent, b, bv)
+			out := parent.alloc(1)
+			c.emitPyCall(parent, "arg_append", []int{basesArr, bv}, out)
+		}
+		out := parent.alloc(1)
+		c.emitPyCall(parent, "setup_class_bases", []int{base, basesArr}, out)
+	}
 	if len(def.DecoratorList) > 0 {
 		c.applyDecorators(parent, def.DecoratorList, base)
 	}
