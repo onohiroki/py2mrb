@@ -1488,8 +1488,18 @@ module Py
       []
     end
 
-    def self.print_exception(exception)
-      print(Py.str(exception) + "\n")
+    def self.print_exception(exception, file = nil)
+      text = ::TracebackModule.format_exception(exception)
+      if file.nil?
+        STDERR.puts(text)
+      else
+        if file.respond_to?(:write)
+          file.write(text)
+          file.write("\n") unless text.end_with?("\n")
+        else
+          STDERR.puts(text)
+        end
+      end
       nil
     end
 
@@ -1731,9 +1741,28 @@ module Py
         @closed = false
       end
 
-      def write(value)
+      def write(value, *rest)
         raise Py::ValueError, "I/O operation on closed file" if @closed
         text = value.to_s
+        if rest.length == 1
+          # write(buf, len)
+          n = rest[0]
+          n = text.length if n > text.length
+          n = 0 if n < 0
+          text = text[0, n].to_s
+        elsif rest.length >= 2
+          # write(buf, offset, len)
+          off = rest[0]
+          n = rest[1]
+          off = 0 if off < 0
+          if off >= text.length
+            text = ""
+          else
+            n = text.length - off if n > text.length - off
+            n = 0 if n < 0
+            text = text[off, n].to_s
+          end
+        end
         before = @value[0, @pos].to_s
         after_start = @pos + text.length
         after = after_start < @value.length ? @value[after_start, @value.length - after_start].to_s : ""
@@ -1820,15 +1849,33 @@ module Py
     end
 
     class BytesIO < StringIO
+      def initialize(initial = "")
+        super(initial)
+      end
+
+      def write(value, *rest)
+        super
+      end
+
+      def getvalue
+        raise Py::ValueError, "I/O operation on closed file" if @closed
+        Py::Bytes.new(@value)
+      end
+
+      def read(size = -1)
+        result = super(size)
+        Py::Bytes.new(result)
+      end
     end
   end
 
   class Deque
     include Enumerable
 
-    def initialize(initial = nil, maxlen = nil)
+    def initialize(initial = nil, maxlen = nil, flags = nil)
       @items = []
       @maxlen = maxlen
+      @overflow_check = flags ? true : false
       raise Py::ValueError, "maxlen must be non-negative" if !maxlen.nil? && maxlen < 0
       if initial
         initial.each { |item| append(item) }
@@ -1836,24 +1883,30 @@ module Py
     end
 
     def append(item)
-      @items.shift if !@maxlen.nil? && @items.length >= @maxlen
+      if !@maxlen.nil? && @items.length >= @maxlen
+        raise Py::IndexError, "full" if @overflow_check
+        @items.shift
+      end
       @items << item
       nil
     end
 
     def appendleft(item)
-      @items.pop if !@maxlen.nil? && @items.length >= @maxlen
+      if !@maxlen.nil? && @items.length >= @maxlen
+        raise Py::IndexError, "full" if @overflow_check
+        @items.pop
+      end
       @items.insert(0, item)
       nil
     end
 
     def pop
-      raise Py::IndexError, "pop from an empty deque" if @items.empty?
+      raise Py::IndexError, "empty" if @items.empty?
       @items.pop
     end
 
     def popleft
-      raise Py::IndexError, "pop from an empty deque" if @items.empty?
+      raise Py::IndexError, "empty" if @items.empty?
       @items.shift
     end
 
@@ -1913,8 +1966,8 @@ module Py
   module Collections
     OrderedDict = Py::Dict
 
-    def self.deque(initial = nil)
-      Py::Deque.new(initial)
+    def self.deque(initial = nil, maxlen = nil, flags = nil)
+      Py::Deque.new(initial, maxlen, flags)
     end
 
     def self.namedtuple(name, fields)
@@ -5517,7 +5570,7 @@ module Py
     if object.respond_to?("__getattr__")
       return object.send("__getattr__", name)
     end
-    if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
+    if object.is_a?(Class) && (object.instance_methods.include?(name.to_sym) || object.private_instance_methods.include?(name.to_sym))
       return Proc.new do |*parts|
         if parts.length > 0
           receiver = parts[0]
@@ -6150,7 +6203,7 @@ module Py
       attribute = object.send("__getattr__", name)
       return PyCall.call(attribute, args, Py::Dict.new)
     end
-    if object.is_a?(Class) && object.instance_methods.include?(name.to_sym)
+    if object.is_a?(Class) && (object.instance_methods.include?(name.to_sym) || object.private_instance_methods.include?(name.to_sym))
       begin
         if args.length > 0
           return object.instance_method(name).bind(args[0]).call(*args[1, args.length - 1])
@@ -8908,6 +8961,20 @@ module TracebackModule
     return "" if tb.nil?
     frames = Py.to_array(tb)
     return "" if frames.empty?
+    limit = nil
+    begin
+      if Py::Sys.instance_variable_defined?(:@tracebacklimit)
+        limit = Py::Sys.instance_variable_get(:@tracebacklimit)
+      end
+    rescue
+    end
+    if !limit.nil?
+      limit = limit.to_i
+      if limit <= 0
+        return ""
+      end
+      frames = frames[0, limit] if frames.length > limit
+    end
     out = "Traceback (most recent call last):"
     frames.each { |frame| out += "\n" + format_frame(frame) }
     out
