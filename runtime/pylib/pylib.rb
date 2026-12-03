@@ -5579,7 +5579,22 @@ module Py
           receiver = object.new
           rest = []
         end
-        object.instance_method(name).bind(receiver).call(*rest)
+        begin
+          return object.instance_method(name).bind(receiver).call(*rest)
+        rescue Py::Exception, ::TypeError, ::ArgumentError => error
+          if receiver.is_a?(Object) && receiver.class.is_a?(Class) && Py.issubclass(receiver.class, object)
+            proxy = object.allocate
+            receiver.instance_variables.each do |iv|
+              proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
+            end
+            result = object.instance_method(name.to_sym).bind(proxy).call(*rest)
+            proxy.instance_variables.each do |iv|
+              receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+            end
+            return result
+          end
+          raise error
+        end
       end
     end
     if object.respond_to?("__getattr__")
@@ -6210,8 +6225,71 @@ module Py
         end
         return object.instance_method(name).bind(object.new).call
       rescue Py::Exception => error
+        # Multiple-inheritance workaround: B.method(self, ...) where self is instance of Sub(A,B)
+        if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
+          begin
+            if Py.issubclass(args[0].class, object)
+              receiver = args[0]
+              rest = args[1, args.length - 1]
+              sym = name.to_sym
+              proxy = object.allocate
+              receiver.instance_variables.each do |iv|
+                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
+              end
+              result = object.instance_method(sym).bind(proxy).call(*rest)
+              proxy.instance_variables.each do |iv|
+                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+              end
+              return result
+            end
+          rescue Py::Exception
+          rescue
+          end
+        end
         raise error
+      rescue ::TypeError, ::ArgumentError => error
+        if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
+          begin
+            if Py.issubclass(args[0].class, object)
+              receiver = args[0]
+              rest = args[1, args.length - 1]
+              sym = name.to_sym
+              proxy = object.allocate
+              receiver.instance_variables.each do |iv|
+                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
+              end
+              result = object.instance_method(sym).bind(proxy).call(*rest)
+              proxy.instance_variables.each do |iv|
+                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+              end
+              return result
+            end
+          rescue Py::Exception
+          rescue
+          end
+        end
+        raise Py::TypeError, error.to_s
       rescue => error
+        if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
+          begin
+            if Py.issubclass(args[0].class, object)
+              receiver = args[0]
+              rest = args[1, args.length - 1]
+              sym = name.to_sym
+              proxy = object.allocate
+              receiver.instance_variables.each do |iv|
+                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
+              end
+              result = object.instance_method(sym).bind(proxy).call(*rest)
+              proxy.instance_variables.each do |iv|
+                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+              end
+              return result
+            end
+          rescue Py::Exception
+          rescue
+          end
+        end
         raise Py::TypeError, error.to_s
       end
     end
@@ -7391,7 +7469,39 @@ module Py
     if classes == Py::Dict
       return value.is_a?(Py::Dict)
     end
-    value.is_a?(classes)
+    return true if value.is_a?(classes)
+    classes.is_a?(Class) ? issubclass(value.class, classes) : false
+  end
+
+  def self.setup_class_bases(cls, bases)
+    bases = bases.to_a if bases.respond_to?(:to_a)
+    bases = [] if bases.nil?
+    cls.instance_variable_set(:@__py_bases__, bases)
+    bases.each_with_index do |base, idx|
+      next unless base.is_a?(Class)
+      next if idx == 0  # primary base already in Ruby ancestor chain
+      base.instance_methods(true).each do |name|
+        sym = name.to_sym
+        sname = name.to_s
+        next if sname.start_with?("__py_")
+        next if ["initialize", "method_missing", "respond_to_missing?"].include?(sname)
+        # skip if already defined in cls or its primary ancestors
+        next if cls.method_defined?(sym) || cls.private_instance_methods.include?(sym)
+        # define proxy method that calls base's implementation
+        cls.send(:define_method, sym) do |*a, &b|
+          proxy = base.allocate
+          self.instance_variables.each do |iv|
+            proxy.instance_variable_set(iv, self.instance_variable_get(iv))
+          end
+          result = base.instance_method(sym).bind(proxy).call(*a, &b)
+          proxy.instance_variables.each do |iv|
+            self.instance_variable_set(iv, proxy.instance_variable_get(iv))
+          end
+          result
+        end
+      end
+    end
+    cls
   end
 
   def self.issubclass(value, classes)
@@ -7404,7 +7514,18 @@ module Py
     unless value.is_a?(Class) && classes.is_a?(Class)
       raise Py::TypeError, "issubclass() arg 1 must be a class"
     end
-    (value <= classes) ? true : false
+    return true if (value <= classes) ? true : false
+    bases = nil
+    if value.instance_variable_defined?(:@__py_bases__)
+      bases = value.instance_variable_get(:@__py_bases__)
+    end
+    if bases
+      bases.each do |base|
+        next unless base.is_a?(Class)
+        return true if issubclass(base, classes)
+      end
+    end
+    false
   end
 
   def self.hash(value)
