@@ -3747,6 +3747,9 @@ module Py
     elsif value.respond_to?(:length)
       value.length
     else
+      if value.instance_variable_defined?(:@__py_proxy_target__)
+        return Py.len(value.instance_variable_get(:@__py_proxy_target__))
+      end
       raise Py::TypeError, "object of type '" + class_name(value.class) + "' has no len()"
     end
   end
@@ -3808,6 +3811,9 @@ module Py
   end
 
   def self.to_array(value)
+    if value.instance_variable_defined?(:@__py_proxy_target__)
+      return to_array(value.instance_variable_get(:@__py_proxy_target__))
+    end
     if value.is_a?(Array)
       value
     elsif value.is_a?(Py::Bytes)
@@ -3855,9 +3861,12 @@ module Py
       end
       result
     else
-      result = []
-      value.each { |item| result << item }
-      result
+      if value.respond_to?(:each) && !value.is_a?(String)
+        result = []
+        value.each { |item| result << item }
+        return result
+      end
+      raise Py::TypeError, "'" + class_name(value.class) + "' object is not iterable"
     end
   end
 
@@ -4152,6 +4161,9 @@ module Py
     end
     if !value.is_a?(Module) && value.class.respond_to?("[]")
       return value.class.send(:[], index)
+    end
+    if value.instance_variable_defined?(:@__py_proxy_target__)
+      return getitem(value.instance_variable_get(:@__py_proxy_target__), index)
     end
     raise Py::TypeError, "'" + class_name(value.class) + "' object is not subscriptable"
   end
@@ -5746,8 +5758,9 @@ module Py
         begin
           return object.instance_method(name).bind(receiver).call(*rest)
         rescue Py::Exception, ::TypeError, ::ArgumentError => error
-          if receiver.is_a?(Object) && receiver.class.is_a?(Class) && Py.issubclass(receiver.class, object)
+          if receiver.is_a?(Object) && receiver.class.is_a?(Class)
             proxy = object.allocate
+            proxy.instance_variable_set(:@__py_proxy_target__, receiver)
             receiver.instance_variables.each do |iv|
               proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
@@ -5789,6 +5802,13 @@ module Py
       elsif constant_name?(name) && klass.const_defined?(name)
         klass.const_get(name)
       else
+        if object.instance_variable_defined?(:@__py_proxy_target__)
+          target = object.instance_variable_get(:@__py_proxy_target__)
+          begin
+            return Py.getattr_required(target, name)
+          rescue Py::AttributeError
+          end
+        end
         raise Py::AttributeError, "'" + class_name(klass) + "' object has no attribute '" + name + "'"
       end
     end
@@ -6020,6 +6040,10 @@ module Py
   end
 
   def self.iterator(value)
+    if value.instance_variable_defined?(:@__py_proxy_target__)
+      target = value.instance_variable_get(:@__py_proxy_target__)
+      return iterator(target)
+    end
     return value if value.is_a?(Enumerator)
     return value if value.is_a?(PyGenerator)
     return value if value.respond_to?(:next) && !value.is_a?(String) &&
@@ -6044,7 +6068,10 @@ module Py
         end
       end
     end
-    to_array(value).each
+    if value.respond_to?(:each) && !value.is_a?(String)
+      return to_array(value).each
+    end
+    raise Py::TypeError, "'" + class_name(value.class) + "' object is not iterable"
   end
 
   def self.iter(value)
@@ -6400,6 +6427,7 @@ module Py
             rest = args[1, args.length - 1]
             sym = name.to_sym
             proxy = object.allocate
+            proxy.instance_variable_set(:@__py_proxy_target__, receiver)
             receiver.instance_variables.each do |iv|
               proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
@@ -6420,6 +6448,7 @@ module Py
             rest = args[1, args.length - 1]
             sym = name.to_sym
             proxy = object.allocate
+            proxy.instance_variable_set(:@__py_proxy_target__, receiver)
             receiver.instance_variables.each do |iv|
               proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
@@ -6440,6 +6469,7 @@ module Py
             rest = args[1, args.length - 1]
             sym = name.to_sym
             proxy = object.allocate
+            proxy.instance_variable_set(:@__py_proxy_target__, receiver)
             receiver.instance_variables.each do |iv|
               proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
@@ -7109,6 +7139,14 @@ module Py
       value.rjust(args[0], "0")
     when "format"
       format_string(value, args)
+    when "encode"
+      encoding = args.empty? || args[0].nil? ? "utf-8" : args[0].to_s
+      errors = args.length > 1 && !args[1].nil? ? args[1].to_s : "strict"
+      data = String.new(value)
+      data = data.b if data.respond_to?(:b) rescue data
+      Py::Bytes.new(data)
+    when "decode"
+      Py::Bytes.new(String.new(value)).decode(*args)
     else
       value.send(name, *args)
     end
@@ -7686,6 +7724,7 @@ module Py
         # define proxy method that calls base's implementation
         cls.send(:define_method, sym) do |*a, &b|
           proxy = base.allocate
+          proxy.instance_variable_set(:@__py_proxy_target__, self)
           self.instance_variables.each do |iv|
             proxy.instance_variable_set(iv, self.instance_variable_get(iv))
           end
@@ -8205,11 +8244,25 @@ class NamedTupleBase < Py::Tuple
   end
 
   def self.namedtuple_name
-    @__name__
+    return @__name__ if instance_variable_defined?(:@__name__) && @__name__
+    klass = superclass
+    while klass && klass.respond_to?(:namedtuple_name)
+      name = klass.instance_variable_defined?(:@__name__) ? klass.instance_variable_get(:@__name__) : nil
+      return name if name
+      klass = klass.superclass
+    end
+    nil
   end
 
   def self.namedtuple_fields
-    @__fields__ || []
+    return @__fields__ if instance_variable_defined?(:@__fields__) && @__fields__
+    klass = superclass
+    while klass && klass.respond_to?(:namedtuple_fields)
+      fields = klass.instance_variable_defined?(:@__fields__) ? klass.instance_variable_get(:@__fields__) : nil
+      return fields if fields
+      klass = klass.superclass
+    end
+    []
   end
 
   def self._make(values)
