@@ -2892,13 +2892,50 @@ module Py
     elsif a.is_a?(Py::ArrayModule::ArrayType) && b.is_a?(Py::ArrayModule::ArrayType)
       a + b
     else
-      num(a) + num(b)
+      if !a.is_a?(Module) && a.respond_to?(:__add__)
+        return a.__add__(b)
+      end
+      if !a.is_a?(Module) && !a.is_a?(Integer) && !a.is_a?(Float) && !a.is_a?(String) && !a.is_a?(Array)
+        if a.class.respond_to?(:__add__)
+          return a.class.__add__(b)
+        elsif a.class.respond_to?(:+)
+          return a.class.send(:+, b)
+        end
+      end
+      if !b.is_a?(Module) && b.respond_to?(:__radd__) && b.class != a.class
+        return b.__radd__(a)
+      end
+      if a.is_a?(Numeric) && b.is_a?(Numeric)
+        return num(a) + num(b)
+      end
+      begin
+        return num(a) + num(b)
+      rescue
+        raise Py::TypeError, "unsupported operand type(s) for +: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
+      end
     end
   end
 
   def self.sub(a, b)
     return a.difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    num(a) - num(b)
+    if !a.is_a?(Module) && a.respond_to?(:__sub__)
+      return a.__sub__(b)
+    end
+    if !a.is_a?(Module) && !a.is_a?(Integer) && !a.is_a?(Float) && !a.is_a?(String) && !a.is_a?(Array)
+      if a.class.respond_to?(:__sub__)
+        return a.class.__sub__(b)
+      elsif a.class.respond_to?(:-)
+        return a.class.send(:-, b)
+      end
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rsub__) && b.class != a.class
+      return b.__rsub__(a)
+    end
+    begin
+      num(a) - num(b)
+    rescue
+      raise Py::TypeError, "unsupported operand type(s) for -: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
+    end
   end
 
   def self.mul(a, b)
@@ -2921,20 +2958,39 @@ module Py
     elsif a.is_a?(Integer) && b.is_a?(Array)
       raise Py::MemoryError if a > 0 && b.length * a > 10_000_000
       a <= 0 ? [] : b * a
-    elsif a.is_a?(Py::Bytes) && b.is_a?(Integer)
-      a * b
-    elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
-      b * a
     else
-      num(a) * num(b)
+      if !a.is_a?(Module) && a.respond_to?(:__mul__)
+        return a.__mul__(b)
+      end
+      if !b.is_a?(Module) && b.respond_to?(:__rmul__) && b.class != a.class
+        return b.__rmul__(a)
+      end
+      if a.is_a?(Numeric) && b.is_a?(Numeric)
+        return num(a) * num(b)
+      end
+      begin
+        return num(a) * num(b)
+      rescue
+        raise Py::TypeError, "unsupported operand type(s) for *: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
+      end
     end
   end
 
   def self.div(a, b)
+    if !a.is_a?(Module) && a.respond_to?(:__truediv__)
+      return a.__truediv__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rtruediv__) && b.class != a.class
+      return b.__rtruediv__(a)
+    end
     x = num(a)
     y = num(b)
     raise Py::ZeroDivisionError, "division by zero" if y == 0
     x.to_f / y
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, "unsupported operand type(s) for /: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
   end
 
   def self.float_divmod(x, y)
@@ -2959,6 +3015,12 @@ module Py
   end
 
   def self.floordiv(a, b)
+    if !a.is_a?(Module) && a.respond_to?(:__floordiv__)
+      return a.__floordiv__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rfloordiv__) && b.class != a.class
+      return b.__rfloordiv__(a)
+    end
     if !a.is_a?(Integer) && !a.is_a?(Float) && custom_method?(a, "div")
       return a.send("div", b)
     end
@@ -2982,6 +3044,12 @@ module Py
     if a.is_a?(String)
       return format_percent(a, b)
     end
+    if !a.is_a?(Module) && a.respond_to?(:__mod__)
+      return a.__mod__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rmod__) && b.class != a.class
+      return b.__rmod__(a)
+    end
     x = num(a)
     y = num(b)
     raise Py::ZeroDivisionError, "integer division or modulo by zero" if y == 0
@@ -2989,6 +3057,10 @@ module Py
       return float_divmod(x.to_f, y.to_f)[1]
     end
     x % y
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, "unsupported operand type(s) for %: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
   end
 
   def self.percent_value(value, type, flags, width, precision, bytes_mode = false)
@@ -3207,6 +3279,12 @@ module Py
     unless rest.empty?
       return pow_mod(a, b, rest[0])
     end
+    if !a.is_a?(Module) && a.respond_to?(:__pow__)
+      return a.__pow__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rpow__) && b.class != a.class
+      return b.__rpow__(a)
+    end
     base = num(a)
     exponent = num(b)
     if (base == 0 || base == 0.0) && exponent < 0 && exponent > -Float::INFINITY
@@ -3274,21 +3352,41 @@ module Py
   end
 
   def self.lshift(a, b)
+    if !a.is_a?(Module) && a.respond_to?(:__lshift__)
+      return a.__lshift__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rlshift__) && b.class != a.class
+      return b.__rlshift__(a)
+    end
     if a.is_a?(Float) || b.is_a?(Float)
       raise Py::TypeError, "unsupported operand type(s) for <<: 'float'"
     end
     shift = num(b)
     raise Py::ValueError, "negative shift count" if shift < 0
     num(a) << shift
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, "unsupported operand type(s) for <<: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
   end
 
   def self.rshift(a, b)
+    if !a.is_a?(Module) && a.respond_to?(:__rshift__)
+      return a.__rshift__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rrshift__) && b.class != a.class
+      return b.__rrshift__(a)
+    end
     if a.is_a?(Float) || b.is_a?(Float)
       raise Py::TypeError, "unsupported operand type(s) for >>: 'float'"
     end
     shift = num(b)
     raise Py::ValueError, "negative shift count" if shift < 0
     num(a) / (1 << shift)
+  rescue Py::Exception => error
+    raise error
+  rescue => error
+    raise Py::TypeError, "unsupported operand type(s) for >>: '" + class_name(a.class) + "' and '" + class_name(b.class) + "'"
   end
 
   def self.int_bit_length(value)
@@ -3321,11 +3419,16 @@ module Py
   end
 
   def self.bitor(a, b)
-    if (a.is_a?(Float) && !b.is_a?(Float)) || (b.is_a?(Float) && !a.is_a?(Float)) ||
-       a.is_a?(Float) || b.is_a?(Float)
-      raise Py::TypeError, "unsupported operand type(s) for |: 'float'"
-    end
     return a.union(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+    if !a.is_a?(Module) && a.respond_to?(:__or__)
+      return a.__or__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__ror__) && b.class != a.class
+      return b.__ror__(a)
+    end
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for |"
+    end
     python_bitop(a, b, "|")
   rescue Py::Exception => error
     raise error
@@ -3334,10 +3437,16 @@ module Py
   end
 
   def self.bitxor(a, b)
-    if a.is_a?(Float) || b.is_a?(Float)
-      raise Py::TypeError, "unsupported operand type(s) for ^: 'float'"
-    end
     return a.symmetric_difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+    if !a.is_a?(Module) && a.respond_to?(:__xor__)
+      return a.__xor__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rxor__) && b.class != a.class
+      return b.__rxor__(a)
+    end
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for ^"
+    end
     python_bitop(a, b, "^")
   rescue Py::Exception => error
     raise error
@@ -3346,10 +3455,16 @@ module Py
   end
 
   def self.bitand(a, b)
-    if a.is_a?(Float) || b.is_a?(Float)
-      raise Py::TypeError, "unsupported operand type(s) for &: 'float'"
-    end
     return a.intersection(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
+    if !a.is_a?(Module) && a.respond_to?(:__and__)
+      return a.__and__(b)
+    end
+    if !b.is_a?(Module) && b.respond_to?(:__rand__) && b.class != a.class
+      return b.__rand__(a)
+    end
+    if a.is_a?(Float) || b.is_a?(Float)
+      raise Py::TypeError, "unsupported operand type(s) for &"
+    end
     python_bitop(a, b, "&")
   rescue Py::Exception => error
     raise error
@@ -4029,7 +4144,16 @@ module Py
       end
       return char_at(value, index)
     end
-    value[index]
+    if !value.is_a?(Module) && value.respond_to?("[]")
+      return value[index]
+    end
+    if !value.is_a?(Module) && value.class.respond_to?(:__getitem__)
+      return value.class.__getitem__(index)
+    end
+    if !value.is_a?(Module) && value.class.respond_to?("[]")
+      return value.class.send(:[], index)
+    end
+    raise Py::TypeError, "'" + class_name(value.class) + "' object is not subscriptable"
   end
 
   def self.setitem(value, index, item)
@@ -4068,7 +4192,19 @@ module Py
       value[real] = item
       return item
     end
-    raise Py::TypeError, "object does not support item assignment"
+    if !value.is_a?(Module) && value.respond_to?("[]=")
+      value[index] = item
+      return item
+    end
+    if !value.is_a?(Module) && value.class.respond_to?(:__setitem__)
+      value.class.__setitem__(index, item)
+      return item
+    end
+    if !value.is_a?(Module) && value.class.respond_to?("[]=")
+      value.class.send(:[]=, index, item)
+      return item
+    end
+    raise Py::TypeError, "'" + class_name(value.class) + "' object does not support item assignment"
   end
 
   def self.setslice(value, sl, items)
@@ -4096,7 +4232,15 @@ module Py
       raise Py::IndexError, "index out of range" if real < 0 || real >= value.length
       return value.delete_at(real)
     end
-    raise Py::TypeError, "object does not support item deletion"
+    if !value.is_a?(Module) && (value.respond_to?("__delitem__") || value.respond_to?(:__delitem__))
+      value.send(:__delitem__, index)
+      return nil
+    end
+    if !value.is_a?(Module) && value.class.respond_to?(:__delitem__)
+      value.class.__delitem__(index)
+      return nil
+    end
+    raise Py::TypeError, "'" + class_name(value.class) + "' object does not support item deletion"
   end
 
   def self.dict(hash = nil)
@@ -5637,6 +5781,10 @@ module Py
       elsif klass.instance_variable_defined?(variable)
         stored = klass.instance_variable_get(variable)
         return stored.get(object) if stored.is_a?(PropertyObject)
+        if stored.is_a?(Proc) && !stored.is_a?(Method)
+          # bind: prepend instance
+          return Proc.new { |*a| stored.call(object, *a) }
+        end
         stored
       elsif constant_name?(name) && klass.const_defined?(name)
         klass.const_get(name)
@@ -6245,23 +6393,21 @@ module Py
         end
         return object.instance_method(name).bind(object.new).call
       rescue Py::Exception => error
-        # Multiple-inheritance workaround: B.method(self, ...) where self is instance of Sub(A,B)
+        # Workaround: B.method(self, ...) where self is not an instance of B
         if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
           begin
-            if Py.issubclass(args[0].class, object)
-              receiver = args[0]
-              rest = args[1, args.length - 1]
-              sym = name.to_sym
-              proxy = object.allocate
-              receiver.instance_variables.each do |iv|
-                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
-              end
-              result = object.instance_method(sym).bind(proxy).call(*rest)
-              proxy.instance_variables.each do |iv|
-                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
-              end
-              return result
+            receiver = args[0]
+            rest = args[1, args.length - 1]
+            sym = name.to_sym
+            proxy = object.allocate
+            receiver.instance_variables.each do |iv|
+              proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
+            result = object.instance_method(sym).bind(proxy).call(*rest)
+            proxy.instance_variables.each do |iv|
+              receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+            end
+            return result
           rescue Py::Exception
           rescue
           end
@@ -6270,20 +6416,18 @@ module Py
       rescue ::TypeError, ::ArgumentError => error
         if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
           begin
-            if Py.issubclass(args[0].class, object)
-              receiver = args[0]
-              rest = args[1, args.length - 1]
-              sym = name.to_sym
-              proxy = object.allocate
-              receiver.instance_variables.each do |iv|
-                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
-              end
-              result = object.instance_method(sym).bind(proxy).call(*rest)
-              proxy.instance_variables.each do |iv|
-                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
-              end
-              return result
+            receiver = args[0]
+            rest = args[1, args.length - 1]
+            sym = name.to_sym
+            proxy = object.allocate
+            receiver.instance_variables.each do |iv|
+              proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
+            result = object.instance_method(sym).bind(proxy).call(*rest)
+            proxy.instance_variables.each do |iv|
+              receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+            end
+            return result
           rescue Py::Exception
           rescue
           end
@@ -6292,20 +6436,18 @@ module Py
       rescue => error
         if args.length > 0 && args[0].is_a?(Object) && args[0].class.is_a?(Class)
           begin
-            if Py.issubclass(args[0].class, object)
-              receiver = args[0]
-              rest = args[1, args.length - 1]
-              sym = name.to_sym
-              proxy = object.allocate
-              receiver.instance_variables.each do |iv|
-                proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
-              end
-              result = object.instance_method(sym).bind(proxy).call(*rest)
-              proxy.instance_variables.each do |iv|
-                receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
-              end
-              return result
+            receiver = args[0]
+            rest = args[1, args.length - 1]
+            sym = name.to_sym
+            proxy = object.allocate
+            receiver.instance_variables.each do |iv|
+              proxy.instance_variable_set(iv, receiver.instance_variable_get(iv))
             end
+            result = object.instance_method(sym).bind(proxy).call(*rest)
+            proxy.instance_variables.each do |iv|
+              receiver.instance_variable_set(iv, proxy.instance_variable_get(iv))
+            end
+            return result
           rescue Py::Exception
           rescue
           end
@@ -6320,6 +6462,40 @@ module Py
         raise error
       rescue => error
         raise Py::TypeError, error.to_s
+      end
+    end
+    if !object.is_a?(Module)
+      klass = object.class
+      variable = ("@" + name).to_sym
+      if klass.instance_variable_defined?(variable)
+        stored = klass.instance_variable_get(variable)
+        if stored.is_a?(Proc) && !stored.is_a?(Method)
+          return stored.call(object, *args)
+        end
+        if stored.is_a?(Method)
+          return stored.call(*args)
+        end
+        if stored.is_a?(Class)
+          return PyCall.instantiate_class(stored, args, Py::Dict.new)
+        end
+        if stored.respond_to?(:call)
+          return stored.call(*args)
+        end
+      end
+    end
+    if object.is_a?(Module)
+      variable = ("@" + name).to_sym
+      if object.instance_variable_defined?(variable)
+        stored = object.instance_variable_get(variable)
+        if stored.is_a?(Proc) || stored.is_a?(Method)
+          return stored.call(*args)
+        end
+        if stored.is_a?(Class)
+          return PyCall.instantiate_class(stored, args, Py::Dict.new)
+        end
+        if stored.respond_to?(:call)
+          return stored.call(*args)
+        end
       end
     end
     begin
@@ -10382,6 +10558,27 @@ module PyCall
   end
 
   def self.instantiate_class(callable, args, kwargs)
+    if kwargs.length == 0
+      if callable == Integer
+        return args.empty? ? 0 : Py.int(args[0], *args[1, args.length - 1])
+      elsif callable == Float
+        return args.empty? ? 0.0 : Py.float(args[0])
+      elsif callable == String
+        return args.empty? ? "" : Py.str(args[0])
+      elsif callable == Array
+        return args.empty? ? [] : Py.list(args[0])
+      elsif callable == Py::Tuple
+        return args.empty? ? Py.tuple([]) : Py.tuple(args[0])
+      elsif callable == Py::Dict
+        return Py.dict(*args)
+      elsif callable == Py::Set
+        return args.empty? ? Py::Set.new([]) : Py.set(args[0])
+      elsif callable == Py::Bytes
+        return args.empty? ? Py::Bytes.new("") : Py.bytes(*args)
+      elsif callable == Py::ByteArray
+        return args.empty? ? Py::ByteArray.new("") : Py.bytearray(*args)
+      end
+    end
     has_custom_new = callable.respond_to?(:__new__) && custom_method(callable, "__new__")
     if has_custom_new
       if kwargs.length == 0
