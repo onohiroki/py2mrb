@@ -398,10 +398,6 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 	case *ast.Name:
 		c.compileNameCall(s, fn, e.Args, dst)
 	case *ast.Attribute:
-		if c.isSuperCall(fn.Value) && fn.Attr == s.methodName && s.kind == scopeMethod {
-			c.compileSuperInit(s, e.Args, dst)
-			return
-		}
 		c.compileMethodCall(s, fn, e.Args, dst)
 	default:
 		c.compileDynamicCall(s, e.Func, e.Args, dst)

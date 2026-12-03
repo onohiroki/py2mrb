@@ -40,7 +40,11 @@ module Py
       return obj if name == "__self__"
       return obj_type if name == "__self_class__"
       search_type = obj_type.nil? ? thisclass : obj_type
-      ancestors = search_type.ancestors
+      if search_type.instance_variable_defined?(:@__py_mro__)
+        ancestors = search_type.instance_variable_get(:@__py_mro__)
+      else
+        ancestors = search_type.ancestors
+      end
       start = ancestors.index(thisclass)
       if start.nil?
         start = -1
@@ -49,8 +53,24 @@ module Py
       end
       search = start.nil? ? ancestors : ancestors[(start + 1)..-1]
       search ||= []
+      orig_name = name
+      mapped = {
+        "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
+        "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
+        "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
+        "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
+        "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
+        "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
+        "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
+        "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
+        "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
+        "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
+        "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+        "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
+      }[name]
+      name = mapped unless mapped.nil?
       sym = name.to_sym
-      prop_name = "__py_property_" + name
+      prop_name = "__py_property_" + orig_name
       prop_sym = prop_name.to_sym
       search.each do |ancestor|
         break if ancestor == Object || ancestor == Kernel || ancestor == BasicObject
@@ -70,6 +90,22 @@ module Py
             if obj && !obj.is_a?(Class)
               begin
                 return m.bind(obj)
+              rescue
+              end
+              # proxy fallback for multi-inheritance
+              begin
+                return Proc.new do |*a, &b|
+                  proxy = ancestor.allocate
+                  proxy.instance_variable_set(:@__py_proxy_target__, obj)
+                  obj.instance_variables.each do |iv|
+                    proxy.instance_variable_set(iv, obj.instance_variable_get(iv))
+                  end
+                  result = ancestor.instance_method(sym).bind(proxy).call(*a, &b)
+                  proxy.instance_variables.each do |iv|
+                    obj.instance_variable_set(iv, proxy.instance_variable_get(iv))
+                  end
+                  result
+                end
               rescue
               end
             elsif obj.is_a?(Class)
@@ -5626,6 +5662,20 @@ module Py
       end
       return Py.tuple([sup])
     end
+    if name == "__mro__" && object.is_a?(Class)
+      if object.instance_variable_defined?(:@__py_mro__)
+      return Py.tuple(object.instance_variable_get(:@__py_mro__))
+    end
+    mro = []
+    cur = object
+    while cur
+      mro << cur
+      break if cur == Object || cur == BasicObject
+      cur = cur.superclass
+    end
+    mro << Object unless mro.include?(Object)
+    return Py.tuple(mro)
+    end
     if object.is_a?(SysImplementation)
       case name
       when "name"
@@ -7711,6 +7761,54 @@ module Py
     bases = bases.to_a if bases.respond_to?(:to_a)
     bases = [] if bases.nil?
     cls.instance_variable_set(:@__py_bases__, bases)
+    cls.remove_instance_variable(:@__py_mro__) if cls.instance_variable_defined?(:@__py_mro__)
+    # C3 linearization
+    seqs = []
+    bases.each do |b|
+      if b.is_a?(Class)
+        if b.instance_variable_defined?(:@__py_mro__)
+          bmro = b.instance_variable_get(:@__py_mro__)
+        else
+          bmro = []
+          cur = b
+          while cur
+            bmro << cur
+            break if cur == Object || cur == BasicObject
+            cur = cur.superclass
+          end
+          bmro << Object unless bmro.include?(Object)
+        end
+        seqs << bmro.dup
+      else
+        seqs << [b]
+      end
+    end
+    seqs << bases.dup
+    mro = [cls]
+    while true
+      seqs.delete_if { |s| s.empty? }
+      break if seqs.empty?
+      cand = nil
+      seqs.each do |seq|
+        c = seq[0]
+        in_tail = false
+        seqs.each do |s2|
+          if s2.length > 1 && s2[1, s2.length-1].include?(c)
+            in_tail = true
+            break
+          end
+        end
+        unless in_tail
+          cand = c
+          break
+        end
+      end
+      cand = seqs[0][0] if cand.nil?
+      mro << cand
+      seqs.each { |s| s.delete(cand) }
+    end
+    mro << Object unless mro.include?(Object)
+    cls.instance_variable_set(:@__py_mro__, mro)
     bases.each_with_index do |base, idx|
       next unless base.is_a?(Class)
       next if idx == 0  # primary base already in Ruby ancestor chain
@@ -7750,6 +7848,10 @@ module Py
       raise Py::TypeError, "issubclass() arg 1 must be a class"
     end
     return true if (value <= classes) ? true : false
+    if value.instance_variable_defined?(:@__py_mro__)
+      mro = value.instance_variable_get(:@__py_mro__)
+      return mro.include?(classes)
+    end
     bases = nil
     if value.instance_variable_defined?(:@__py_bases__)
       bases = value.instance_variable_get(:@__py_bases__)
