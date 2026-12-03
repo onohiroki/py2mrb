@@ -642,7 +642,7 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	} else {
 		parent.emit(bytecode.OpLOADNIL, uint32(base+1))
 	}
-	parent.emit(bytecode.OpCLASS, uint32(base), parent.sym(parent.className(def.Name)))
+	parent.emit(bytecode.OpCLASS, uint32(base), parent.sym(parent.allocClassName(def.Name)))
 
 	child := c.compileClassBody(parent, def)
 	if child == nil {

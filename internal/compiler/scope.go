@@ -98,9 +98,16 @@ func (s *scope) funcName(name string) string {
 	return rubyName(name)
 }
 
+func (s *scope) allocClassName(name string) string {
+	if s.info != nil {
+		return s.info.allocClassName(name)
+	}
+	return name
+}
+
 func (s *scope) className(name string) string {
-	if s.info != nil && s.info.Prefix != "" {
-		return s.info.Prefix + name
+	if s.info != nil {
+		return s.info.className(name)
 	}
 	return name
 }

@@ -73,7 +73,7 @@ module Py
       prop_name = "__py_property_" + orig_name
       prop_sym = prop_name.to_sym
       search.each do |ancestor|
-        break if ancestor == Object || ancestor == Kernel || ancestor == BasicObject
+        break if ancestor == Kernel || ancestor == BasicObject
         if ancestor.respond_to?(prop_sym)
           if obj.nil? || obj.is_a?(Class)
             return ancestor.method(prop_sym).call
@@ -2886,6 +2886,7 @@ module Py
     raise Py::TypeError, "unsupported operand type(s) for @"
   end
 
+
   def self.add(a, b)
     begin
       add_impl(a, b)
@@ -2928,14 +2929,13 @@ module Py
     elsif a.is_a?(Py::ArrayModule::ArrayType) && b.is_a?(Py::ArrayModule::ArrayType)
       a + b
     else
-      if !a.is_a?(Module) && a.respond_to?(:__add__)
-        return a.__add__(b)
-      end
-      if !a.is_a?(Module) && !a.is_a?(Integer) && !a.is_a?(Float) && !a.is_a?(String) && !a.is_a?(Array)
-        if a.class.respond_to?(:__add__)
-          return a.class.__add__(b)
-        elsif a.class.respond_to?(:+)
-          return a.class.send(:+, b)
+      if !a.is_a?(Module)
+        if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:+).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+          # fall through to numeric handling
+        elsif a.class.method_defined?(:+) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:+))
+          return a.class.instance_method(:+).bind(a).call(b)
+        elsif a.class.method_defined?(:__add__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__add__))
+          return a.class.instance_method(:__add__).bind(a).call(b)
         end
       end
       if !b.is_a?(Module) && b.respond_to?(:__radd__) && b.class != a.class
@@ -2954,8 +2954,14 @@ module Py
 
   def self.sub(a, b)
     return a.difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    if !a.is_a?(Module) && a.respond_to?(:__sub__)
-      return a.__sub__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:-).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:-) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:-))
+        return a.class.instance_method(:-).bind(a).call(b)
+      elsif a.class.method_defined?(:__sub__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__sub__))
+        return a.class.instance_method(:__sub__).bind(a).call(b)
+      end
     end
     if !a.is_a?(Module) && !a.is_a?(Integer) && !a.is_a?(Float) && !a.is_a?(String) && !a.is_a?(Array)
       if a.class.respond_to?(:__sub__)
@@ -2995,11 +3001,19 @@ module Py
       raise Py::MemoryError if a > 0 && b.length * a > 10_000_000
       a <= 0 ? [] : b * a
     else
-      if !a.is_a?(Module) && a.respond_to?(:__mul__)
-        return a.__mul__(b)
+      if !a.is_a?(Module)
+        if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:*).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+          # fall through to numeric handling
+        elsif a.class.method_defined?(:*) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:*))
+          return a.class.instance_method(:*).bind(a).call(b)
+        elsif a.class.method_defined?(:__mul__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__mul__))
+          return a.class.instance_method(:__mul__).bind(a).call(b)
+        end
       end
-      if !b.is_a?(Module) && b.respond_to?(:__rmul__) && b.class != a.class
-        return b.__rmul__(a)
+      if !b.is_a?(Module) && b.class != a.class
+        if b.class.method_defined?(:__rmul__) || (b.class.respond_to?(:private_method_defined?) && b.class.private_method_defined?(:__rmul__))
+          return b.class.instance_method(:__rmul__).bind(b).call(a)
+        end
       end
       if a.is_a?(Numeric) && b.is_a?(Numeric)
         return num(a) * num(b)
@@ -3013,8 +3027,14 @@ module Py
   end
 
   def self.div(a, b)
-    if !a.is_a?(Module) && a.respond_to?(:__truediv__)
-      return a.__truediv__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:/).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:/) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:/))
+        return a.class.instance_method(:/).bind(a).call(b)
+      elsif a.class.method_defined?(:__truediv__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__truediv__))
+        return a.class.instance_method(:__truediv__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rtruediv__) && b.class != a.class
       return b.__rtruediv__(a)
@@ -3051,8 +3071,14 @@ module Py
   end
 
   def self.floordiv(a, b)
-    if !a.is_a?(Module) && a.respond_to?(:__floordiv__)
-      return a.__floordiv__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:div).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:div) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:div))
+        return a.class.instance_method(:div).bind(a).call(b)
+      elsif a.class.method_defined?(:__floordiv__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__floordiv__))
+        return a.class.instance_method(:__floordiv__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rfloordiv__) && b.class != a.class
       return b.__rfloordiv__(a)
@@ -3080,8 +3106,14 @@ module Py
     if a.is_a?(String)
       return format_percent(a, b)
     end
-    if !a.is_a?(Module) && a.respond_to?(:__mod__)
-      return a.__mod__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:%).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:%) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:%))
+        return a.class.instance_method(:%).bind(a).call(b)
+      elsif a.class.method_defined?(:__mod__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__mod__))
+        return a.class.instance_method(:__mod__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rmod__) && b.class != a.class
       return b.__rmod__(a)
@@ -3315,8 +3347,14 @@ module Py
     unless rest.empty?
       return pow_mod(a, b, rest[0])
     end
-    if !a.is_a?(Module) && a.respond_to?(:__pow__)
-      return a.__pow__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:**).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:**) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:**))
+        return a.class.instance_method(:**).bind(a).call(b)
+      elsif a.class.method_defined?(:__pow__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__pow__))
+        return a.class.instance_method(:__pow__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rpow__) && b.class != a.class
       return b.__rpow__(a)
@@ -3388,8 +3426,14 @@ module Py
   end
 
   def self.lshift(a, b)
-    if !a.is_a?(Module) && a.respond_to?(:__lshift__)
-      return a.__lshift__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:<<).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:<<) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:<<))
+        return a.class.instance_method(:<<).bind(a).call(b)
+      elsif a.class.method_defined?(:__lshift__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__lshift__))
+        return a.class.instance_method(:__lshift__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rlshift__) && b.class != a.class
       return b.__rlshift__(a)
@@ -3407,8 +3451,14 @@ module Py
   end
 
   def self.rshift(a, b)
-    if !a.is_a?(Module) && a.respond_to?(:__rshift__)
-      return a.__rshift__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:>>).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:>>) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:>>))
+        return a.class.instance_method(:>>).bind(a).call(b)
+      elsif a.class.method_defined?(:__rshift__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__rshift__))
+        return a.class.instance_method(:__rshift__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rrshift__) && b.class != a.class
       return b.__rrshift__(a)
@@ -3456,8 +3506,14 @@ module Py
 
   def self.bitor(a, b)
     return a.union(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    if !a.is_a?(Module) && a.respond_to?(:__or__)
-      return a.__or__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:|).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:|) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:|))
+        return a.class.instance_method(:|).bind(a).call(b)
+      elsif a.class.method_defined?(:__or__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__or__))
+        return a.class.instance_method(:__or__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__ror__) && b.class != a.class
       return b.__ror__(a)
@@ -3474,8 +3530,14 @@ module Py
 
   def self.bitxor(a, b)
     return a.symmetric_difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    if !a.is_a?(Module) && a.respond_to?(:__xor__)
-      return a.__xor__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:^).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:^) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:^))
+        return a.class.instance_method(:^).bind(a).call(b)
+      elsif a.class.method_defined?(:__xor__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__xor__))
+        return a.class.instance_method(:__xor__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rxor__) && b.class != a.class
       return b.__rxor__(a)
@@ -3492,8 +3554,14 @@ module Py
 
   def self.bitand(a, b)
     return a.intersection(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
-    if !a.is_a?(Module) && a.respond_to?(:__and__)
-      return a.__and__(b)
+    if !a.is_a?(Module)
+      if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:&).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
+        # fall through to numeric handling
+      elsif a.class.method_defined?(:&) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:&))
+        return a.class.instance_method(:&).bind(a).call(b)
+      elsif a.class.method_defined?(:__and__) || (a.class.respond_to?(:private_method_defined?) && a.class.private_method_defined?(:__and__))
+        return a.class.instance_method(:__and__).bind(a).call(b)
+      end
     end
     if !b.is_a?(Module) && b.respond_to?(:__rand__) && b.class != a.class
       return b.__rand__(a)
@@ -3851,6 +3919,18 @@ module Py
       return to_array(value.instance_variable_get(:@__py_proxy_target__))
     end
     if value.is_a?(Array)
+      if value.class != Array
+        begin
+          owner = value.class.instance_method(:each).owner
+          if owner != Array
+            it = value.each
+            if it.is_a?(Enumerator) || it.is_a?(PyGenerator) || (it.respond_to?(:next) && !it.is_a?(Array) && !it.is_a?(String))
+              return to_array(it)
+            end
+          end
+        rescue
+        end
+      end
       value
     elsif value.is_a?(Py::Bytes)
       result = []
@@ -3881,6 +3961,15 @@ module Py
       end
       result
     elsif custom_method?(value, "each")
+      it = nil
+      begin
+        it = value.each
+      rescue
+        it = nil
+      end
+      if it.is_a?(Enumerator) || it.is_a?(PyGenerator) || (it && it.respond_to?(:next) && !it.is_a?(Array) && !it.is_a?(String))
+        return to_array(it)
+      end
       result = []
       value.each { |item| result << item }
       result
@@ -4560,7 +4649,7 @@ module Py
   end
 
   def self.list(value = [])
-    if value.is_a?(Array)
+    if value.is_a?(Array) && value.class == Array
       value.dup
     else
       to_array(value).dup
@@ -4608,7 +4697,16 @@ module Py
   end
 
   def self.list_repr(value)
-    "[" + value.map { |item| repr(item) }.join(", ") + "]"
+    result = "["
+    len = value.length
+    i = 0
+    while i < len
+      result << ", " if i > 0
+      result << repr(value[i])
+      i += 1
+    end
+    result << "]"
+    result
   end
 
   def self.class_name(cls)
@@ -6174,6 +6272,17 @@ module Py
   def self.call(callable, args)
     return PyCall.instantiate_class(callable, args, Py::Dict.new) if callable.is_a?(Class)
     begin
+      if callable.is_a?(Method)
+        receiver = callable.receiver
+        name = callable.name.to_s
+        if receiver.is_a?(Array) && (name == "initialize" || name == "__init__")
+          receiver.clear
+          if !args.empty?
+            Py.list(args[0]).each { |item| receiver.push(item) }
+          end
+          return receiver
+        end
+      end
       callable.call(*args)
     rescue PY2MRB_MATH_DOMAIN_ERROR => error
       raise Py::ValueError, error.to_s
@@ -6221,6 +6330,11 @@ module Py
     end
     if object.is_a?(Py::Dict) && name == "update"
       call_method(object, "update", *args) unless args.empty?
+      kwargs.keys.each { |key| object[key] = kwargs[key] }
+      return nil
+    end
+    if object.is_a?(Py::Dict) && (name == "initialize" || name == "__init__")
+      Py::Dict.instance_method(:initialize).bind(object).call(*args)
       kwargs.keys.each { |key| object[key] = kwargs[key] }
       return nil
     end
@@ -10764,6 +10878,21 @@ module PyCall
       return obj
     end
     if kwargs.length == 0
+      if callable < Array && callable != Array
+        init_owner = nil
+        begin
+          init_owner = callable.instance_method(:initialize).owner
+        rescue
+          init_owner = nil
+        end
+        if init_owner == Array || init_owner == Object || init_owner == Kernel || init_owner == BasicObject
+          if args.empty?
+            return callable.new
+          elsif args.length == 1
+            return callable.new(Py.list(args[0]))
+          end
+        end
+      end
       return callable.new(*args)
     end
     params = callable.instance_method(:initialize).parameters

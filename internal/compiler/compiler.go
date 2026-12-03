@@ -44,13 +44,14 @@ type funcSig struct {
 }
 
 type programInfo struct {
-	Name      string
-	Prefix    string
-	IsPackage bool
-	globals   map[string]bool
-	funcs     map[string]bool
-	classes   map[string]bool
-	sigs      map[string]*funcSig
+	Name       string
+	Prefix     string
+	IsPackage  bool
+	globals    map[string]bool
+	funcs      map[string]bool
+	classes    map[string]bool
+	sigs       map[string]*funcSig
+	classNames map[string]int
 }
 
 type Compiler struct {
@@ -192,11 +193,35 @@ func (p *programInfo) funcName(name string) string {
 	return rubyName(name)
 }
 
-func (p *programInfo) className(name string) string {
-	if p.Prefix != "" {
-		return p.Prefix + name
+func (p *programInfo) allocClassName(name string) string {
+	if p.classNames == nil {
+		p.classNames = make(map[string]int)
 	}
-	return name
+	p.classNames[name]++
+	n := p.classNames[name]
+	base := name
+	if p.Prefix != "" {
+		base = p.Prefix + name
+	}
+	if n == 1 {
+		return base
+	}
+	return fmt.Sprintf("%s__%d", base, n)
+}
+
+func (p *programInfo) className(name string) string {
+	base := name
+	if p.Prefix != "" {
+		base = p.Prefix + name
+	}
+	if p.classNames == nil {
+		return base
+	}
+	n := p.classNames[name]
+	if n <= 1 {
+		return base
+	}
+	return fmt.Sprintf("%s__%d", base, n)
 }
 
 func collectProgramInfo(mod *ast.Module, name, prefix string) *programInfo {
