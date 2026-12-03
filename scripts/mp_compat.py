@@ -68,7 +68,7 @@ def main():
         for path in files:
             rel = os.path.relpath(path, args.tests)
             compiled = subprocess.run(
-                [args.py2mrb, "--runtime", args.runtime, "-o", out_mrb, path],
+                [args.py2mrb, "-runtime", args.runtime, "-o", out_mrb, path],
                 capture_output=True,
                 timeout=20,
             )
