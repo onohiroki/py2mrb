@@ -668,6 +668,7 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 	s.sp = 1
 	s.maxsp = 1
 	s.selfName = "self"
+	s.classDefName = def.Name
 
 	attrs := map[string]bool{}
 	for _, stmt := range def.Body {

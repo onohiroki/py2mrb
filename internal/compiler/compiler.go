@@ -318,6 +318,7 @@ var builtins = map[string]bool{
 	"reversed": true, "round": true, "set": true, "setattr": true, "slice": true,
 	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
 	"zip":           true,
+	"super":         true,
 	"BaseException": true, "Exception": true, "ArithmeticError": true,
 	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
 	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,

@@ -222,6 +222,9 @@ func builtinMethod(name string) string {
 	if name == "print" {
 		return "print_"
 	}
+	if name == "super" {
+		return "super_"
+	}
 	return name
 }
 
@@ -300,7 +303,11 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		return
 	}
 	base = s.alloc(2)
-	c.loadPyModule(s, base)
+	if name == "super" {
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
+	} else {
+		c.loadPyModule(s, base)
+	}
 	s.emit(bytecode.OpLOADSYM, uint32(base+1), s.sym(builtinMethod(name)))
 	s.emit(bytecode.OpSEND, uint32(base), s.sym("method"), 1)
 	s.emitMove(dst, base)
@@ -391,11 +398,7 @@ func (c *Compiler) compileCall(s *scope, e *ast.Call, dst int) {
 	case *ast.Name:
 		c.compileNameCall(s, fn, e.Args, dst)
 	case *ast.Attribute:
-		if c.isSuperCall(fn.Value) {
-			if fn.Attr != s.methodName {
-				c.failNode(e, "super().%s is not implemented yet (only super().%s)", fn.Attr, s.methodName)
-				return
-			}
+		if c.isSuperCall(fn.Value) && fn.Attr == s.methodName && s.kind == scopeMethod {
 			c.compileSuperInit(s, e.Args, dst)
 			return
 		}
@@ -658,8 +661,27 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			return
 		}
 		if !s.info.globals[name] && c.isBuiltin(name) {
+			if name == "super" && len(args) == 0 && s.kind == scopeMethod {
+				clsScope := s.parent
+				for clsScope != nil && clsScope.kind != scopeClass {
+					clsScope = clsScope.parent
+				}
+				if clsScope != nil && clsScope.classDefName != "" {
+					base := s.alloc(3)
+					s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
+					s.emit(bytecode.OpGETCONST, uint32(base+1), s.sym(s.className(clsScope.classDefName)))
+					s.emit(bytecode.OpLOADSELF, uint32(base+2))
+					s.emit(bytecode.OpSEND, uint32(base), s.sym("super_"), 2)
+					s.emitMove(dst, base)
+					return
+				}
+			}
 			base := s.alloc(1 + len(args))
-			c.loadPyModule(s, base)
+			if name == "super" {
+				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
+			} else {
+				c.loadPyModule(s, base)
+			}
 			for i, arg := range args {
 				c.compileExpr(s, arg, base+1+i)
 			}

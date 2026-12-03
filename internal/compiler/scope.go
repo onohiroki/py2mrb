@@ -40,6 +40,8 @@ type scope struct {
 	selfName string
 	// methodName is the Python name of the current method.
 	methodName string
+	// classDefName is the Python name of the enclosing class, if any.
+	classDefName string
 	// yieldSlot is the yielder register in a generator block, or -1.
 	yieldSlot int
 	generator bool
