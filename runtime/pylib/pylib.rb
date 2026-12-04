@@ -8067,7 +8067,7 @@ module Py
   end
 
   def self.map(function, *values)
-    PyCall.map_items(function, *values)
+    Py::Map.new(function, *values)
   end
 
   def self.filter(function, value)
@@ -11709,3 +11709,45 @@ class Enumerator
     raise exception_type, value.nil? ? "" : value.to_s
   end
 end
+
+
+class PyMap
+  include Enumerable
+
+  def initialize(function, *iterables)
+    @function = function
+    @iterables = iterables
+    @enumerator = nil
+  end
+
+  def __iter__
+    self
+  end
+
+  def each(&block)
+    enum = enumerator
+    if block
+      enum.each(&block)
+    else
+      enum
+    end
+  end
+
+  def next
+    enumerator.next
+  rescue ::StopIteration
+    raise Py::StopIteration
+  end
+
+  def __next__
+    self.next
+  end
+
+  private
+
+  def enumerator
+    @enumerator ||= PyCall.map_items(@function, *@iterables)
+  end
+end
+
+Py::Map = PyMap

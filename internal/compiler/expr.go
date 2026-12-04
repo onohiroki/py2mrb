@@ -285,6 +285,11 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("MemoryView"))
 		s.emitMove(dst, base)
 		return
+	case "map":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Map"))
+		s.emitMove(dst, base)
+		return
 	case "dict", "tuple", "set", "bool":
 		c.loadPyModule(s, base)
 		label := name
