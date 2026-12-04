@@ -672,7 +672,7 @@ module Py
     end
 
     def copy
-      out = Py::Dict.new
+      out = self.class.new
       @keys.each { |key| out[key] = @values[normalize(key)] }
       out
     end
@@ -11941,3 +11941,46 @@ class PyReversed
 end
 
 Py::Reversed = PyReversed
+
+
+class PyOrderedDict < Py::Dict
+  def ==(other)
+    if other.is_a?(PyOrderedDict)
+      return false unless length == other.length
+      keys = []
+      each { |k| keys << k }
+      other_keys = []
+      other.each { |k| other_keys << k }
+      i = 0
+      while i < keys.length
+        return false unless Py.eq(keys[i], other_keys[i])
+        return false unless Py.eq(self[keys[i]], other[other_keys[i]])
+        i += 1
+      end
+      true
+    elsif other.is_a?(Py::Dict)
+      super
+    else
+      false
+    end
+  end
+
+  def to_s
+    parts = []
+    each do |key|
+      parts << (Py.repr(key) + ": " + Py.repr(self[key]))
+    end
+    if parts.empty?
+      "OrderedDict()"
+    else
+      "OrderedDict({" + parts.join(", ") + "})"
+    end
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+Py::OrderedDict = PyOrderedDict
+Py::Collections::OrderedDict = PyOrderedDict
