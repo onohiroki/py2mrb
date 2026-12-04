@@ -4480,8 +4480,18 @@ module Py
       when 2 then ["0b", "0B"]
       else []
       end
+      prefix_stripped = false
       prefix.each do |marker|
-        text = text[marker.length, text.length - marker.length] if text.start_with?(marker)
+        if text.start_with?(marker)
+          text = text[marker.length, text.length - marker.length]
+          prefix_stripped = true
+        end
+      end
+      if text.include?("_")
+        if text.include?("__") || text.end_with?("_") || (text.start_with?("_") && !prefix_stripped)
+          raise Py::ValueError, "invalid literal for int() with base " + base.to_s + ": " + repr(value)
+        end
+        text = text.delete("_")
       end
       raise Py::ValueError, "invalid literal for int()" if text.empty?
       value_number = 0
