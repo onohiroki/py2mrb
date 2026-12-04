@@ -7677,21 +7677,7 @@ module Py
     if custom_method?(value, "__reversed__")
       return value.send("__reversed__")
     end
-    unless value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
-           value.is_a?(Py::Bytes) || value.is_a?(Py::Range) ||
-           value.is_a?(Py::MemoryView) || value.is_a?(Py::Dict) ||
-           value.is_a?(Py::Set) || value.is_a?(Hash)
-      if custom_method?(value, "length") && custom_method?(value, "[]")
-        result = []
-        index = len(value) - 1
-        while index >= 0
-          result << getitem(value, index)
-          index -= 1
-        end
-        return result.each
-      end
-    end
-    to_array(value).reverse.each
+    Py::Reversed.new(value)
   end
 
   def self.any(value)
@@ -8043,27 +8029,11 @@ module Py
   end
 
   def self.enumerate(value, start = 0)
-    result = []
-    index = start
-    value.each do |item|
-      result << Py.tuple([index, item])
-      index += 1
-    end
-    result.each
+    Py::Enumerate.new(value, start)
   end
 
   def self.zip(*values)
-    result = []
-    arrays = values.map { |value| to_array(value) }
-    length = arrays.empty? ? 0 : arrays.map { |value| value.length }.min
-    index = 0
-    while index < length
-      row = []
-      arrays.each { |value| row << value[index] }
-      result << Py.tuple(row)
-      index += 1
-    end
-    result.each
+    Py::Zip.new(*values)
   end
 
   def self.map(function, *values)
@@ -8071,7 +8041,7 @@ module Py
   end
 
   def self.filter(function, value)
-    PyCall.filter_items(function, value)
+    Py::Filter.new(function, value)
   end
 
   def self.from_bytes(data, byteorder = "big", signed = false)
@@ -11751,3 +11721,213 @@ class PyMap
 end
 
 Py::Map = PyMap
+
+
+class PyFilter
+  include Enumerable
+
+  def initialize(function, iterable)
+    @function = function
+    @iterable = iterable
+    @enumerator = nil
+  end
+
+  def __iter__
+    self
+  end
+
+  def each(&block)
+    enum = enumerator
+    if block
+      enum.each(&block)
+    else
+      enum
+    end
+  end
+
+  def next
+    enumerator.next
+  rescue ::StopIteration
+    raise Py::StopIteration
+  end
+
+  def __next__
+    self.next
+  end
+
+  private
+
+  def enumerator
+    @enumerator ||= PyCall.filter_items(@function, @iterable)
+  end
+end
+
+Py::Filter = PyFilter
+
+class PyZip
+  include Enumerable
+
+  def initialize(*iterables)
+    @iterables = iterables
+    @enumerator = nil
+  end
+
+  def __iter__
+    self
+  end
+
+  def each(&block)
+    enum = enumerator
+    if block
+      enum.each(&block)
+    else
+      enum
+    end
+  end
+
+  def next
+    enumerator.next
+  rescue ::StopIteration
+    raise Py::StopIteration
+  end
+
+  def __next__
+    self.next
+  end
+
+  private
+
+  def enumerator
+    @enumerator ||= begin
+      arrays = @iterables.map { |value| Py.to_array(value) }
+      length = arrays.empty? ? 0 : arrays.map { |value| value.length }.min
+      Enumerator.new do |yielder|
+        index = 0
+        while index < length
+          row = []
+          arrays.each { |value| row << value[index] }
+          yielder.yield(Py.tuple(row))
+          index += 1
+        end
+      end
+    end
+  end
+end
+
+Py::Zip = PyZip
+
+class PyEnumerate
+  include Enumerable
+
+  def initialize(iterable, start = 0)
+    @iterable = iterable
+    @start = start
+    @enumerator = nil
+  end
+
+  def __iter__
+    self
+  end
+
+  def each(&block)
+    enum = enumerator
+    if block
+      enum.each(&block)
+    else
+      enum
+    end
+  end
+
+  def next
+    enumerator.next
+  rescue ::StopIteration
+    raise Py::StopIteration
+  end
+
+  def __next__
+    self.next
+  end
+
+  private
+
+  def enumerator
+    @enumerator ||= Enumerator.new do |yielder|
+      index = @start
+      Py.seq(@iterable).each do |item|
+        yielder.yield(Py.tuple([index, item]))
+        index += 1
+      end
+    end
+  end
+end
+
+Py::Enumerate = PyEnumerate
+
+class PyReversed
+  include Enumerable
+
+  def initialize(value)
+    @value = value
+    @enumerator = nil
+  end
+
+  def __iter__
+    self
+  end
+
+  def each(&block)
+    enum = enumerator
+    if block
+      enum.each(&block)
+    else
+      enum
+    end
+  end
+
+  def next
+    enumerator.next
+  rescue ::StopIteration
+    raise Py::StopIteration
+  end
+
+  def __next__
+    self.next
+  end
+
+  private
+
+  def enumerator
+    @enumerator ||= begin
+      value = @value
+      if PyCall.custom_method(value, "__reversed__")
+        rev = value.send("__reversed__")
+        if rev.is_a?(Enumerator)
+          rev
+        else
+          Py.iterator(rev)
+        end
+      else
+        unless value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
+               value.is_a?(Py::Bytes) || value.is_a?(Py::Range) ||
+               value.is_a?(Py::MemoryView) || value.is_a?(Py::Dict) ||
+               value.is_a?(Py::Set) || value.is_a?(Hash)
+          if PyCall.custom_method(value, "length") && PyCall.custom_method(value, "[]")
+            result = []
+            index = Py.len(value) - 1
+            while index >= 0
+              result << Py.getitem(value, index)
+              index -= 1
+            end
+            result.each
+          else
+            Py.to_array(value).reverse.each
+          end
+        else
+          Py.to_array(value).reverse.each
+        end
+      end
+    end
+  end
+end
+
+Py::Reversed = PyReversed

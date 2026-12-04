@@ -290,6 +290,26 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Map"))
 		s.emitMove(dst, base)
 		return
+	case "filter":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Filter"))
+		s.emitMove(dst, base)
+		return
+	case "zip":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Zip"))
+		s.emitMove(dst, base)
+		return
+	case "enumerate":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Enumerate"))
+		s.emitMove(dst, base)
+		return
+	case "reversed":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Reversed"))
+		s.emitMove(dst, base)
+		return
 	case "dict", "tuple", "set", "bool":
 		c.loadPyModule(s, base)
 		label := name
