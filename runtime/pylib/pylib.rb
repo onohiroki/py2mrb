@@ -363,9 +363,12 @@ module Py
       self
     end
 
-    def [](index)
+    def [](index, length = nil)
       if index.is_a?(Py::Slice)
         return Py.slice_bytes(self, index)
+      end
+      unless length.nil?
+        return super(index, length)
       end
       position = index
       position += size if position < 0
