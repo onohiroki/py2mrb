@@ -3676,12 +3676,37 @@ module Py
       end
       return left == right
     end
+    a_custom = !a.is_a?(Numeric) && !a.is_a?(String) && !a.is_a?(Array) && !a.is_a?(Hash) && !a.is_a?(Symbol) && !a.nil? && !a.equal?(true) && !a.equal?(false) && !a.is_a?(Range) && !a.is_a?(Py::Tuple) && !a.is_a?(Py::Set) && !a.is_a?(Py::Dict) && custom_method?(a, "==")
+    b_custom = !b.is_a?(Numeric) && !b.is_a?(String) && !b.is_a?(Array) && !b.is_a?(Hash) && !b.is_a?(Symbol) && !b.nil? && !b.equal?(true) && !b.equal?(false) && !b.is_a?(Range) && !b.is_a?(Py::Tuple) && !b.is_a?(Py::Set) && !b.is_a?(Py::Dict) && custom_method?(b, "==")
+    if b_custom && !a_custom && b.class != a.class && b.is_a?(a.class)
+      return b.send(:==, a)
+    end
+    if a_custom
+      return a.send(:==, b)
+    end
+    if b_custom
+      return b.send(:==, a)
+    end
     truthy(a.send(:==, b))
   end
 
   def self.ne(a, b)
-    return truthy(a.send("!=", b)) if custom_method?(a, "!=")
-    !eq(a, b)
+    a_custom_ne = custom_method?(a, "!=") && !a.is_a?(Numeric) && !a.is_a?(String) && !a.is_a?(Array) && !a.is_a?(Hash) && !a.is_a?(Symbol) && !a.nil? && !a.equal?(true) && !a.equal?(false) && !a.is_a?(Range) && !a.is_a?(Py::Tuple) && !a.is_a?(Py::Set) && !a.is_a?(Py::Dict)
+    b_custom_ne = custom_method?(b, "!=") && !b.is_a?(Numeric) && !b.is_a?(String) && !b.is_a?(Array) && !b.is_a?(Hash) && !b.is_a?(Symbol) && !b.nil? && !b.equal?(true) && !b.equal?(false) && !b.is_a?(Range) && !b.is_a?(Py::Tuple) && !b.is_a?(Py::Set) && !b.is_a?(Py::Dict)
+    a_custom_eq = custom_method?(a, "==") && !a.is_a?(Numeric) && !a.is_a?(String) && !a.is_a?(Array) && !a.is_a?(Hash) && !a.is_a?(Symbol) && !a.nil? && !a.equal?(true) && !a.equal?(false) && !a.is_a?(Range) && !a.is_a?(Py::Tuple) && !a.is_a?(Py::Set) && !a.is_a?(Py::Dict)
+    if b_custom_ne && !a_custom_ne && b.class != a.class && b.is_a?(a.class)
+      return b.send("!=", a)
+    end
+    if a_custom_ne
+      return a.send("!=", b)
+    end
+    # Only use reflected __ne__ when left side won't answer via __eq__ fallback.
+    if b_custom_ne && !a_custom_eq
+      return b.send("!=", a)
+    end
+    result = eq(a, b)
+    return !result if result.equal?(true) || result.equal?(false)
+    !truthy(result)
   end
 
   def self.numeric_pair?(a, b)
