@@ -20,6 +20,7 @@ const (
 type loopInfo struct {
 	breakTarget    label
 	continueTarget label
+	ensureDepth    int
 }
 
 type scope struct {
@@ -57,8 +58,10 @@ type scope struct {
 	// aliases maps imported module aliases to module names.
 	aliases map[string]string
 
-	loops []loopInfo
-	lines []bytecode.DebugLine
+	loops        []loopInfo
+	ensureDepth  int
+	withManagers []int
+	lines        []bytecode.DebugLine
 }
 
 func (c *Compiler) newScope(parent *scope, kind scopeKind) *scope {

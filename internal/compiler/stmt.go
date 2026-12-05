@@ -55,13 +55,25 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			c.failNode(st, "break outside loop")
 			return
 		}
-		s.asm.jmp(s.loops[len(s.loops)-1].breakTarget)
+		loop := s.loops[len(s.loops)-1]
+		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
+			nilReg := s.allocNil()
+			suppressed := s.alloc(1)
+			c.emitPyCall(s, "exit", []int{s.withManagers[i], nilReg}, suppressed)
+		}
+		s.asm.jmp(loop.breakTarget)
 	case *ast.Continue:
 		if len(s.loops) == 0 {
 			c.failNode(st, "continue outside loop")
 			return
 		}
-		s.asm.jmp(s.loops[len(s.loops)-1].continueTarget)
+		loop := s.loops[len(s.loops)-1]
+		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
+			nilReg := s.allocNil()
+			suppressed := s.alloc(1)
+			c.emitPyCall(s, "exit", []int{s.withManagers[i], nilReg}, suppressed)
+		}
+		s.asm.jmp(loop.continueTarget)
 	case *ast.Pass:
 	case *ast.Return:
 		if s.kind != scopeMethod {
@@ -157,7 +169,7 @@ func (c *Compiler) compileWhile(s *scope, e *ast.While) {
 	if len(e.OrElse) == 0 {
 		breakTarget = loopEnd
 	}
-	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start})
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start, ensureDepth: s.ensureDepth})
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
@@ -201,7 +213,7 @@ func (c *Compiler) compileFor(s *scope, e *ast.For) {
 	if len(e.OrElse) == 0 {
 		breakTarget = loopEnd
 	}
-	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start})
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start, ensureDepth: s.ensureDepth})
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
@@ -447,7 +459,11 @@ func (c *Compiler) compileWith(s *scope, e *ast.With, index int) {
 	done := s.asm.newLabel()
 	s.asm.bind(begin)
 	s.asm.addCatch(bytecode.CatchEnsure, begin, after, after)
+	s.ensureDepth++
+	s.withManagers = append(s.withManagers, manager)
 	c.compileWith(s, e, index+1)
+	s.withManagers = s.withManagers[:len(s.withManagers)-1]
+	s.ensureDepth--
 	s.asm.bind(after)
 	exc := s.alloc(1)
 	s.emit(bytecode.OpEXCEPT, uint32(exc))
