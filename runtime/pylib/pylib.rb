@@ -477,6 +477,7 @@ module Py
     end
 
     def extend(values)
+      values = values.dup if values.equal?(self)
       values.each { |value| self << Py.byte_value(value) }
       nil
     end
@@ -1825,6 +1826,9 @@ module Py
             text = text[off, n].to_s
           end
         end
+        if @pos > @value.length
+          @value = @value.to_s + (" " * (@pos - @value.length))
+        end
         before = @value[0, @pos].to_s
         after_start = @pos + text.length
         after = after_start < @value.length ? @value[after_start, @value.length - after_start].to_s : ""
@@ -1936,6 +1940,17 @@ module Py
       def read(size = -1)
         result = super(size)
         Py::Bytes.new(result)
+      end
+
+      def readinto(buf)
+        raise Py::ValueError, "I/O operation on closed file" if @closed
+        data = read(buf.length)
+        i = 0
+        while i < data.size
+          buf[i] = data.getbyte(i)
+          i += 1
+        end
+        data.size
       end
     end
   end
@@ -3819,6 +3834,10 @@ module Py
         return false
       elsif item.is_a?(Py::Bytes)
         return String.new(container).include?(String.new(item))
+      elsif item.is_a?(Py::ArrayModule::ArrayType)
+        return String.new(container).include?(item.tobytes)
+      elsif item.is_a?(Py::MemoryView)
+        return String.new(container).include?(item.tobytes)
       else
         raise Py::TypeError, "a bytes-like object is required"
       end
