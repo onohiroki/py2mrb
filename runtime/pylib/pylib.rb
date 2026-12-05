@@ -6304,11 +6304,15 @@ module Py
   def self.next(value, *default)
     begin
       if value.is_a?(PyGenerator)
-        value.py_next
+        return value.py_next
       elsif value.is_a?(Enumerator)
-        value.py_send(nil)
+        return value.py_send(nil)
+      elsif value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(String) || value.is_a?(Array) || value.is_a?(Hash) || value.is_a?(Py::Tuple) || value.is_a?(Py::Dict) || value.is_a?(Py::Set) || value.is_a?(Range) || value.nil? || value.equal?(true) || value.equal?(false)
+        raise Py::TypeError, "'" + class_name(value.class) + "' object is not an iterator"
+      elsif value.respond_to?(:next)
+        return value.next
       else
-        value.next
+        raise Py::TypeError, "'" + class_name(value.class) + "' object is not an iterator"
       end
     rescue => error
       if error.is_a?(Py::StopIteration)
