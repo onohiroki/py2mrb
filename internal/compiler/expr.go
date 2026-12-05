@@ -212,6 +212,12 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		c.emitPyCall(s, "getattr", []int{selfReg, nameReg}, dst)
 		return
 	}
+	if s.kind == scopeMethod && !s.info.globals[name] && !s.info.funcs[name] && !s.info.classes[name] {
+		label := s.alloc(1)
+		c.compileStringLiteral(s, label, name)
+		c.emitPyCall(s, "raise_name", []int{label}, dst)
+		return
+	}
 	value := s.alloc(1)
 	s.emit(bytecode.OpGETGV, uint32(value), s.sym(s.globalName(name)))
 	c.loadChecked(s, value, name, dst)

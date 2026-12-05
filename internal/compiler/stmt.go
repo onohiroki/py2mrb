@@ -726,6 +726,16 @@ func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth, exc
 		}
 		popOut := s.alloc(1)
 		c.emitModuleCall(s, "PyCall", "pop_exception", []int{}, popOut)
+		if handler.Name != "" {
+			// Python 3: unbind except-as name after the handler.
+			if slot, ok := s.locals[handler.Name]; ok {
+				c.loadUndefined(s, slot)
+			} else if s.kind == scopeTop || s.globalNames[handler.Name] {
+				undef := s.alloc(1)
+				c.loadUndefined(s, undef)
+				s.emit(bytecode.OpSETGV, uint32(undef), s.sym(s.globalName(handler.Name)))
+			}
+		}
 		s.asm.jmp(after)
 		s.asm.bind(nextLabel)
 		s.sp = sp0
