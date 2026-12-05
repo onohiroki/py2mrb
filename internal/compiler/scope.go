@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 
+	"github.com/ludo-technologies/grove/python/ast"
 	"github.com/ludo-technologies/grove/python/token"
 	"github.com/onohiroki/go-mrbc/bytecode"
 )
@@ -21,6 +22,11 @@ type loopInfo struct {
 	breakTarget    label
 	continueTarget label
 	ensureDepth    int
+}
+
+type finallyBlock struct {
+	body  []ast.Stmt
+	depth int // ensureDepth before this finally was entered
 }
 
 type scope struct {
@@ -61,6 +67,7 @@ type scope struct {
 	loops        []loopInfo
 	ensureDepth  int
 	withManagers []int
+	finallyStack []finallyBlock
 	lines        []bytecode.DebugLine
 }
 

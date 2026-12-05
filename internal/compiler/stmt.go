@@ -56,6 +56,27 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			return
 		}
 		loop := s.loops[len(s.loops)-1]
+		var fbs []finallyBlock
+		for i := len(s.finallyStack) - 1; i >= 0; i-- {
+			fb := s.finallyStack[i]
+			if fb.depth >= loop.ensureDepth {
+				fbs = append(fbs, fb)
+			}
+		}
+		oldFinally := s.finallyStack
+		kept := make([]finallyBlock, 0, len(oldFinally))
+		for _, fb := range oldFinally {
+			if fb.depth < loop.ensureDepth {
+				kept = append(kept, fb)
+			}
+		}
+		s.finallyStack = kept
+		for _, fb := range fbs {
+			for _, stmt := range fb.body {
+				c.compileStmt(s, stmt)
+			}
+		}
+		s.finallyStack = oldFinally
 		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
 			nilReg := s.allocNil()
 			suppressed := s.alloc(1)
@@ -68,6 +89,27 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			return
 		}
 		loop := s.loops[len(s.loops)-1]
+		var fbs []finallyBlock
+		for i := len(s.finallyStack) - 1; i >= 0; i-- {
+			fb := s.finallyStack[i]
+			if fb.depth >= loop.ensureDepth {
+				fbs = append(fbs, fb)
+			}
+		}
+		oldFinally := s.finallyStack
+		kept := make([]finallyBlock, 0, len(oldFinally))
+		for _, fb := range oldFinally {
+			if fb.depth < loop.ensureDepth {
+				kept = append(kept, fb)
+			}
+		}
+		s.finallyStack = kept
+		for _, fb := range fbs {
+			for _, stmt := range fb.body {
+				c.compileStmt(s, stmt)
+			}
+		}
+		s.finallyStack = oldFinally
 		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
 			nilReg := s.allocNil()
 			suppressed := s.alloc(1)
@@ -642,6 +684,8 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	var rescueEnd, rescueTarget label
 	if hasFinally {
 		s.asm.addCatch(bytecode.CatchEnsure, beginLabel, after, after)
+		s.ensureDepth++
+		s.finallyStack = append(s.finallyStack, finallyBlock{body: e.FinalBody, depth: s.ensureDepth - 1})
 	}
 	if hasHandlers {
 		rescueEnd = s.asm.newLabel()
@@ -666,6 +710,9 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	}
 
 	if hasFinally {
+		// leaving protected region
+		s.finallyStack = s.finallyStack[:len(s.finallyStack)-1]
+		s.ensureDepth--
 		s.asm.bind(after)
 		exc := s.alloc(1)
 		s.emit(bytecode.OpEXCEPT, uint32(exc))
