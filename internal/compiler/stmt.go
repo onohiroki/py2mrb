@@ -21,7 +21,12 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		}
 	}
 	sp0 := s.sp
-	defer func() { s.sp = sp0 }()
+	defer func() {
+		s.sp = sp0
+		if s.sp < s.nlocals {
+			s.sp = s.nlocals
+		}
+	}()
 
 	switch st := stmt.(type) {
 	case *ast.ExprStmt:

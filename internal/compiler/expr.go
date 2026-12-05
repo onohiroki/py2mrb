@@ -14,7 +14,12 @@ func (c *Compiler) compileExpr(s *scope, expr ast.Expr, dst int) {
 	}
 	s.markLine(expr.Pos())
 	sp0 := s.sp
-	defer func() { s.sp = sp0 }()
+	defer func() {
+		s.sp = sp0
+		if s.sp < s.nlocals {
+			s.sp = s.nlocals
+		}
+	}()
 
 	switch e := expr.(type) {
 	case *ast.Constant:
@@ -932,8 +937,28 @@ func (c *Compiler) compileLambda(parent *scope, e *ast.Lambda) *bytecode.Irep {
 		c.failNode(e, "invalid lambda default argument list")
 		return nil
 	}
+	// Evaluate defaults once at definition time (CPython semantics).
+	defaultNames := make([]string, len(defaults))
+	for i, defExpr := range defaults {
+		r := parent.alloc(1)
+		rn := r
+		suffix := ""
+		for {
+			suffix = string('0'+byte(rn%10)) + suffix
+			rn = rn / 10
+			if rn == 0 {
+				break
+			}
+		}
+		name := "__ld_" + suffix
+		_ = parent.defineLocal(name, r)
+		c.compileExpr(parent, defExpr, r)
+		defaultNames[i] = name
+	}
 	s := c.newScope(parent, scopeMethod)
-	next := 1
+	s.methodName = "<lambda>"
+	restSlot := 1
+	next := 2
 	for _, param := range params {
 		if err := s.defineLocal(param.Arg, next); err != nil {
 			c.failNode(e, "%v", err)
@@ -941,18 +966,13 @@ func (c *Compiler) compileLambda(parent *scope, e *ast.Lambda) *bytecode.Irep {
 		}
 		next++
 	}
-	restSlot := -1
-	if restParam != nil {
-		restSlot = next
-		if restParam.Arg != "" {
-			if err := s.defineLocal(restParam.Arg, restSlot); err != nil {
-				c.failNode(e, "%v", err)
-				return nil
-			}
+	if restParam != nil && restParam.Arg != "" {
+		if err := s.defineLocal(restParam.Arg, next); err != nil {
+			c.failNode(e, "%v", err)
+			return nil
 		}
 		next++
 	}
-	next++
 	s.nlocals = next
 	s.sp = next
 	s.maxsp = next
@@ -960,40 +980,72 @@ func (c *Compiler) compileLambda(parent *scope, e *ast.Lambda) *bytecode.Irep {
 		s.localNames = append(s.localNames, "")
 	}
 
-	req := len(params) - len(defaults)
-	opt := len(defaults)
-	aspec := uint32(req)<<18 | uint32(opt)<<13
-	if restSlot >= 0 {
-		aspec |= 1 << 12
-	}
-	s.emit(bytecode.OpENTER, aspec)
-	if opt > 0 {
-		initLabels := make([]label, opt)
-		for i := range initLabels {
-			initLabels[i] = s.asm.newLabel()
-			s.asm.jmp(initLabels[i])
+	// Use the same rest+bind convention as regular functions so lambdas
+	// accept positional-or-keyword calls and *args.
+	s.emit(bytecode.OpENTER, uint32(1)<<12)
+	posName := ""
+	for i, param := range params {
+		if i > 0 {
+			posName += "\x00"
 		}
-		end := s.asm.newLabel()
-		s.asm.jmp(end)
-		for i, defExpr := range defaults {
-			param := params[req+i]
-			slot, ok := s.locals[param.Arg]
-			if !ok {
-				c.failNode(e, "unknown lambda parameter %q", param.Arg)
-				return nil
+		posName += param.Arg
+	}
+	posNameReg := s.alloc(1)
+	c.compileStringLiteral(s, posNameReg, posName)
+	kwNameReg := s.alloc(1)
+	c.compileStringLiteral(s, kwNameReg, "")
+	hasVar := s.alloc(1)
+	if restParam != nil {
+		s.emit(bytecode.OpLOADTRUE, uint32(hasVar))
+	} else {
+		s.emit(bytecode.OpLOADFALSE, uint32(hasVar))
+	}
+	hasKw := s.alloc(1)
+	s.emit(bytecode.OpLOADFALSE, uint32(hasKw))
+	bound := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "bind", []int{restSlot, posNameReg, kwNameReg, hasVar, hasKw}, bound)
+
+	required := len(params) - len(defaults)
+	for i, param := range params {
+		slot := s.locals[param.Arg]
+		value := s.alloc(1)
+		idx := s.alloc(1)
+		c.compileInteger(s, idx, int64(i))
+		c.emitPyCall(s, "getitem", []int{bound, idx}, value)
+		missing := s.alloc(1)
+		c.emitModuleCall(s, "PyCall", "missing?", []int{value}, missing)
+		missingLabel := s.asm.newLabel()
+		doneLabel := s.asm.newLabel()
+		s.asm.jmpIf(bytecode.OpJMPIF, missing, missingLabel)
+		s.emitMove(slot, value)
+		s.asm.jmp(doneLabel)
+		s.asm.bind(missingLabel)
+		if i >= required {
+			name := defaultNames[i-required]
+			slot2, level, ok := s.resolveUpvarAny(name)
+			if ok {
+				defVal := s.alloc(1)
+				s.emit(bytecode.OpGETUPVAR, uint32(defVal), uint32(slot2), uint32(level))
+				s.emitMove(slot, defVal)
+			} else {
+				s.emit(bytecode.OpLOADNIL, uint32(slot))
 			}
-			s.asm.bind(initLabels[i])
-			dst := s.alloc(1)
-			c.compileExpr(s, defExpr, dst)
-			s.emitMove(slot, dst)
+		} else {
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, param.Arg)
+			out := s.alloc(1)
+			c.emitModuleCall(s, "PyCall", "missing_arg", []int{nameReg}, out)
 		}
-		s.asm.bind(end)
+		s.asm.bind(doneLabel)
 	}
-	if restSlot >= 0 && restParam.Arg != "" {
-		reg := s.alloc(1)
-		c.emitPyCall(s, "tuple", []int{restSlot}, reg)
-		s.emitMove(restSlot, reg)
+	if restParam != nil && restParam.Arg != "" {
+		value := s.alloc(1)
+		index := s.alloc(1)
+		c.compileInteger(s, index, int64(len(params)))
+		c.emitPyCall(s, "getitem", []int{bound, index}, value)
+		s.emitMove(s.locals[restParam.Arg], value)
 	}
+
 	dst := s.alloc(1)
 	c.compileExpr(s, e.Body, dst)
 	s.emit(bytecode.OpRETURN, uint32(dst))
@@ -1250,6 +1302,9 @@ func (c *Compiler) compileComprehension(s *scope, elt, key ast.Expr, gens []*ast
 	c.restoreLocals(s, restore)
 	s.emitMove(dst, result)
 	s.sp = sp0
+	if s.sp < s.nlocals {
+		s.sp = s.nlocals
+	}
 }
 
 type savedLocal struct {
