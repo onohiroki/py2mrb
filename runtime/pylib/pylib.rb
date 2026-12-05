@@ -6142,12 +6142,7 @@ module Py
       loop do
         begin
           if sent.is_a?(GeneratorSentException)
-            thrown = sent.exception
-            if thrown.respond_to?(:py_original) && !thrown.py_original.nil?
-              item = value.py_throw(thrown.py_original)
-            else
-              item = value.py_throw(thrown)
-            end
+            item = value.py_throw(sent.exception)
           else
             item = value.py_send(sent)
           end
@@ -6171,12 +6166,11 @@ module Py
         if sent.is_a?(GeneratorSentException)
           if PyCall.custom_method(iterator, "throw")
             thrown = sent.exception
-            if thrown.respond_to?(:py_original) && !thrown.py_original.nil?
-              thrown = thrown.py_original
-            end
             method_name = PyCall.resolve_method_name(iterator, "throw")
             item = iterator.method(method_name).call(thrown)
           else
+            # PEP 380: if iterator has no throw(), raise the exception in the
+            # delegating generator (do not treat as subiterator exhaustion).
             raise sent.exception
           end
         elsif !sent.nil? && PyCall.custom_method(iterator, "send")
@@ -6185,6 +6179,12 @@ module Py
           item = Py.next(iterator)
         end
       rescue Py::StopIteration => stop
+        # Only StopIteration from the iterator's next/send/throw means exhaustion.
+        # A thrown-in StopIteration when iterator has no throw() must propagate
+        # (PEP 479 turns it into RuntimeError in the delegating generator).
+        if sent.is_a?(GeneratorSentException) && !PyCall.custom_method(iterator, "throw")
+          raise stop
+        end
         return stop.py_args.empty? ? nil : stop.py_args[0]
       end
       begin
