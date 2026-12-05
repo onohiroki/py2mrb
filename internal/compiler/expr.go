@@ -366,12 +366,17 @@ func (c *Compiler) compileBoolOp(s *scope, e *ast.BoolOp, dst int) {
 func (c *Compiler) compileCompare(s *scope, e *ast.Compare, dst int) {
 	left := s.alloc(1)
 	c.compileExpr(s, e.Left, left)
+	if len(e.Ops) == 0 {
+		s.emitMove(dst, left)
+		return
+	}
 	falseLabel := s.asm.newLabel()
 	endLabel := s.asm.newLabel()
+	var res int
 	for i, op := range e.Ops {
 		right := s.alloc(1)
 		c.compileExpr(s, e.Comparators[i], right)
-		res := s.alloc(1)
+		res = s.alloc(1)
 		switch op {
 		case ast.In:
 			c.emitPyCall(s, "contains", []int{left, right}, res)
@@ -385,13 +390,18 @@ func (c *Compiler) compileCompare(s *scope, e *ast.Compare, dst int) {
 			}
 			c.emitPyCall(s, method, []int{left, right}, res)
 		}
-		s.asm.jmpIf(bytecode.OpJMPNOT, res, falseLabel)
-		s.emitMove(left, right)
+		if i < len(e.Ops)-1 {
+			truth := s.alloc(1)
+			c.emitTruthy(s, res, truth)
+			s.asm.jmpIf(bytecode.OpJMPNOT, truth, falseLabel)
+			s.emitMove(left, right)
+		} else {
+			s.emitMove(dst, res)
+			s.asm.jmp(endLabel)
+		}
 	}
-	s.emit(bytecode.OpLOADTRUE, uint32(dst))
-	s.asm.jmp(endLabel)
 	s.asm.bind(falseLabel)
-	s.emit(bytecode.OpLOADFALSE, uint32(dst))
+	s.emitMove(dst, res)
 	s.asm.bind(endLabel)
 }
 
