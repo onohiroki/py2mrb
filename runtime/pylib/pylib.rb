@@ -408,20 +408,37 @@ module Py
     end
 
     def self.fromhex(text)
-      digits = text.gsub(" ", "")
-      if digits.length % 2 != 0
-        raise Py::ValueError, "non-hexadecimal number found in fromhex() arg"
-      end
       out = ""
-      index = 0
-      while index < digits.length
-        chunk = digits[index, 2]
-        begin
-          out += chunk.to_i(16).chr
-        rescue
-          raise Py::ValueError, "non-hexadecimal number found in fromhex() arg"
+      pending = nil
+      i = 0
+      while i < text.length
+        ch = text[i, 1]
+        code = ch.ord
+        is_space = code == 32 || code == 9 || code == 10 || code == 13 || code == 11 || code == 12
+        if is_space
+          if !pending.nil?
+            raise Py::ValueError, "non-hexadecimal number found in fromhex() arg at position " + i.to_s
+          end
+          i += 1
+          next
         end
-        index += 2
+        digit = -1
+        digit = code - 48 if code >= 48 && code <= 57
+        digit = code - 97 + 10 if code >= 97 && code <= 102
+        digit = code - 65 + 10 if code >= 65 && code <= 70
+        if digit < 0
+          raise Py::ValueError, "non-hexadecimal number found in fromhex() arg at position " + i.to_s
+        end
+        if pending.nil?
+          pending = digit
+        else
+          out += ((pending * 16) + digit).chr
+          pending = nil
+        end
+        i += 1
+      end
+      if !pending.nil?
+        raise Py::ValueError, "fromhex() arg must contain an even number of hexadecimal digits"
       end
       new(out)
     end
@@ -5862,6 +5879,9 @@ module Py
     if object.is_a?(Py::Bytes)
       return Proc.new { |*parts| bytes_method(object, name, parts) }
     end
+    if object.is_a?(Py::MemoryView)
+      return Proc.new { |*parts| bytes_method(object.tobytes, name, parts) }
+    end
     if object.is_a?(Integer) && (name == "to_bytes" || name == "bit_length")
       return Proc.new { |*parts| call_method(object, name, *parts) }
     end
@@ -6562,6 +6582,8 @@ module Py
     end
     if object.is_a?(Py::Bytes)
       return bytes_method(object, name, args)
+    elsif object.is_a?(Py::MemoryView)
+      return bytes_method(object.tobytes, name, args)
     elsif object.is_a?(String)
       return string_method(object, name, args)
     elsif object.is_a?(Array)
@@ -6797,12 +6819,23 @@ module Py
     when "decode"
       return raw
     when "hex"
+      sep = args.length > 0 ? args[0] : nil
+      bytes_per_sep = args.length > 1 ? args[1] : 1
+      bytes_per_sep = 1 if bytes_per_sep.nil?
+      sep = sep.nil? ? nil : Py.str(sep)
+      bytes_per_sep = Py.int(bytes_per_sep) if !bytes_per_sep.is_a?(Integer)
+      bytes_per_sep = 1 if bytes_per_sep == 0
       out = ""
       index = 0
       while index < raw.length
         text = raw.getbyte(index).to_s(16)
         out += (text.length < 2 ? "0" + text : text)
         index += 1
+        if !sep.nil? && index < raw.length
+          if bytes_per_sep > 0 && (index % bytes_per_sep) == 0
+            out += sep
+          end
+        end
       end
       return out
     when "find", "index", "rfind", "rindex"
