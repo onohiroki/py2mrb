@@ -1882,14 +1882,23 @@ module Py
       end
 
       def seek(position, whence = 0)
+        pos = position
+        pos = Py.int(pos) unless pos.is_a?(Integer)
+        whence = Py.int(whence) unless whence.is_a?(Integer)
         if whence == 1
-          @pos += position
+          new_pos = @pos + pos
         elsif whence == 2
-          @pos = @value.length + position
+          new_pos = @value.length + pos
+        elsif whence == 0
+          new_pos = pos
         else
-          @pos = position
+          raise Py::ValueError, "unsupported whence value"
         end
-        0
+        if new_pos < 0
+          raise Py::ValueError, "negative seek value " + position.to_s
+        end
+        @pos = new_pos
+        @pos
       end
 
       def tell
