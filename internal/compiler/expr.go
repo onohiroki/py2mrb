@@ -81,8 +81,7 @@ func (c *Compiler) compileExpr(s *scope, expr ast.Expr, dst int) {
 	case *ast.DictComp:
 		c.compileComprehension(s, e.Value, e.Key, e.Generators, "dict", dst)
 	case *ast.GeneratorExp:
-		c.compileComprehension(s, e.Elt, nil, e.Generators, "list", dst)
-		c.emitPyCall(s, "iterator", []int{dst}, dst)
+		c.compileGeneratorExp(s, e, dst)
 	case *ast.SetComp:
 		c.compileComprehension(s, e.Elt, nil, e.Generators, "set", dst)
 	case *ast.Yield:
@@ -987,6 +986,227 @@ func (c *Compiler) compileLambda(parent *scope, e *ast.Lambda) *bytecode.Irep {
 		return nil
 	}
 	return s.irep
+}
+
+func (c *Compiler) compileGeneratorExp(s *scope, e *ast.GeneratorExp, dst int) {
+	if len(e.Generators) == 0 {
+		c.compileComprehension(s, e.Elt, nil, e.Generators, "list", dst)
+		c.emitPyCall(s, "iterator", []int{dst}, dst)
+		return
+	}
+	for _, gen := range e.Generators {
+		if gen.IsAsync {
+			c.failNode(gen, "async comprehensions are not supported")
+			return
+		}
+	}
+
+	// Evaluate the outermost iterable eagerly (CPython semantics).
+	outerSeq := s.alloc(1)
+	c.compileExpr(s, e.Generators[0].Iter, outerSeq)
+	c.emitPyCall(s, "seq", []int{outerSeq}, outerSeq)
+
+	// Collect NamedExpr target names (PEP 572: bind in enclosing scope).
+	named := map[string]bool{}
+	var collectNamed func(ast.Expr)
+	collectNamed = func(x ast.Expr) {
+		switch t := x.(type) {
+		case *ast.NamedExpr:
+			if n, ok := t.Target.(*ast.Name); ok {
+				named[n.Id] = true
+			}
+			collectNamed(t.Value)
+		case *ast.BoolOp:
+			for _, v := range t.Values {
+				collectNamed(v)
+			}
+		case *ast.BinOp:
+			collectNamed(t.Left)
+			collectNamed(t.Right)
+		case *ast.UnaryOp:
+			collectNamed(t.Operand)
+		case *ast.IfExp:
+			collectNamed(t.Test)
+			collectNamed(t.Body)
+			collectNamed(t.OrElse)
+		case *ast.Compare:
+			collectNamed(t.Left)
+			for _, v := range t.Comparators {
+				collectNamed(v)
+			}
+		case *ast.Call:
+			collectNamed(t.Func)
+			for _, a := range t.Args {
+				collectNamed(a)
+			}
+			for _, kw := range t.Keywords {
+				if kw != nil {
+					collectNamed(kw.Value)
+				}
+			}
+		case *ast.List:
+			for _, v := range t.Elts {
+				collectNamed(v)
+			}
+		case *ast.Tuple:
+			for _, v := range t.Elts {
+				collectNamed(v)
+			}
+		case *ast.Set:
+			for _, v := range t.Elts {
+				collectNamed(v)
+			}
+		case *ast.Dict:
+			for _, v := range t.Keys {
+				if v != nil {
+					collectNamed(v)
+				}
+			}
+			for _, v := range t.Values {
+				collectNamed(v)
+			}
+		case *ast.Subscript:
+			collectNamed(t.Value)
+			collectNamed(t.Slice)
+		case *ast.Attribute:
+			collectNamed(t.Value)
+		case *ast.Starred:
+			collectNamed(t.Value)
+		case *ast.Lambda:
+			// lambda params shadow; ignore body for this simple case
+		}
+	}
+	collectNamed(e.Elt)
+	for _, gen := range e.Generators {
+		for _, f := range gen.Ifs {
+			collectNamed(f)
+		}
+	}
+	// Ensure namedexpr targets exist in enclosing scope.
+	for name := range named {
+		if _, ok := s.locals[name]; !ok {
+			slot := s.nlocals
+			for len(s.localNames) <= slot {
+				s.localNames = append(s.localNames, "")
+			}
+			s.localNames[slot] = name
+			s.locals[name] = slot
+			s.nlocals = slot + 1
+			if s.sp < s.nlocals {
+				s.sp = s.nlocals
+			}
+			if s.maxsp < s.sp {
+				s.maxsp = s.sp
+			}
+			c.loadUndefined(s, slot)
+		}
+	}
+
+	iterName := "__geniter0__"
+	param := &ast.Arg{Arg: iterName}
+	gens := make([]*ast.Comprehension, len(e.Generators))
+	for i, gen := range e.Generators {
+		g := *gen
+		if i == 0 {
+			g.Iter = &ast.Name{Id: iterName, Ctx: ast.Load}
+		}
+		gens[i] = &g
+	}
+	var build func(int) []ast.Stmt
+	build = func(i int) []ast.Stmt {
+		if i >= len(gens) {
+			return []ast.Stmt{&ast.ExprStmt{Value: &ast.Yield{Value: e.Elt}}}
+		}
+		g := gens[i]
+		body := build(i + 1)
+		for j := len(g.Ifs) - 1; j >= 0; j-- {
+			body = []ast.Stmt{&ast.If{Test: g.Ifs[j], Body: body}}
+		}
+		return []ast.Stmt{&ast.For{Target: g.Target, Iter: g.Iter, Body: body}}
+	}
+	def := &ast.FunctionDef{Name: "<genexpr>", Args: &ast.Arguments{Args: []*ast.Arg{param}}, Body: build(0)}
+
+	b := c.newScope(s, scopeMethod)
+	b.yieldSlot = 1
+	b.generator = true
+	b.selfName = s.selfName
+	for name, ok := range s.globalNames {
+		b.globalNames[name] = ok
+	}
+	for name, ok := range s.nonlocalNames {
+		b.nonlocalNames[name] = ok
+	}
+	// PEP 572: namedexpr targets bind to enclosing scope.
+	for name := range named {
+		b.nonlocalNames[name] = true
+	}
+
+	b.emit(bytecode.OpENTER, uint32(1)<<18)
+	b.nlocals = 3
+	b.sp = 3
+	b.maxsp = 3
+	for len(b.localNames) < 3 {
+		b.localNames = append(b.localNames, "")
+	}
+	next := 3
+	if err := b.defineLocal(iterName, next); err != nil {
+		c.failNode(e, "%v", err)
+		return
+	}
+	// Store outermost iterable in a stable parent local for upvar capture.
+	tmpName := "__geniter0_val__"
+	pSlot, exists := s.locals[tmpName]
+	if !exists {
+		pSlot = s.nlocals
+		for len(s.localNames) <= pSlot {
+			s.localNames = append(s.localNames, "")
+		}
+		s.localNames[pSlot] = tmpName
+		s.locals[tmpName] = pSlot
+		s.nlocals = pSlot + 1
+		if s.sp < s.nlocals {
+			s.sp = s.nlocals
+		}
+		if s.maxsp < s.sp {
+			s.maxsp = s.sp
+		}
+	}
+	s.emitMove(pSlot, outerSeq)
+	tmp := b.alloc(1)
+	b.emit(bytecode.OpGETUPVAR, uint32(tmp), uint32(pSlot), 0)
+	b.emitMove(next, tmp)
+	next++
+	firstExtra := next
+	paramNames := map[string]bool{iterName: true}
+	for _, name := range collectLocalNames(def.Body, paramNames, b.globalNames, b.nonlocalNames) {
+		if _, exists := b.locals[name]; exists {
+			continue
+		}
+		if err := b.defineLocal(name, next); err != nil {
+			c.failNode(e, "%v", err)
+			return
+		}
+		next++
+	}
+	for slot := firstExtra; slot < next; slot++ {
+		c.loadUndefined(b, slot)
+	}
+	for _, stmt := range def.Body {
+		c.compileStmt(b, stmt)
+	}
+	if c.err == nil {
+		b.emit(bytecode.OpRETNIL)
+	}
+	if err := b.finish(); err != nil {
+		c.failNode(e, "%v", err)
+		return
+	}
+	index := s.irep.AddChild(b.irep)
+	base := s.alloc(2)
+	s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyGenerator"))
+	s.emit(bytecode.OpBLOCK, uint32(base+1), uint32(index))
+	s.emit(bytecode.OpSENDB, uint32(base), s.sym("new"), 0)
+	s.emitMove(dst, base)
 }
 
 func (c *Compiler) compileComprehension(s *scope, elt, key ast.Expr, gens []*ast.Comprehension, kind string, dst int) {

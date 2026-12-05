@@ -227,7 +227,7 @@ func (s *scope) resolveUpvarAny(name string) (slot, level int, ok bool) {
 		if cur.kind == scopeClass {
 			return 0, 0, false
 		}
-		if cur.kind == scopeMethod {
+		if cur.kind == scopeMethod || cur.kind == scopeTop {
 			if slot, ok := cur.locals[name]; ok {
 				return slot, level, true
 			}
