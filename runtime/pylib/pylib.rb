@@ -6027,9 +6027,9 @@ module Py
       raise Py::AttributeError, "can't set attribute"
     end
     if object.is_a?(Class) &&
-       (object == Integer || object == Float || object == String ||
-        object == Array || object == Py::Dict || object == Py::Tuple ||
-        object == Py::Set || object == Py::Bytes || object == Py::ByteArray)
+       (object.equal?(Integer) || object.equal?(Float) || object.equal?(String) ||
+        object.equal?(Array) || object.equal?(Py::Dict) || object.equal?(Py::Tuple) ||
+        object.equal?(Py::Set) || object.equal?(Py::Bytes) || object.equal?(Py::ByteArray))
       raise Py::TypeError, "cannot set attributes of built-in type"
     end
     if object.is_a?(Py::MemoryView) &&
@@ -6286,6 +6286,13 @@ module Py
     if value.nil?
       return ["__name__"]
     end
+    if !value.is_a?(Module)
+      begin
+        result = value.__dir__
+        return Py.list(result).map { |name| name.to_s }.sort
+      rescue NoMethodError, NameError
+      end
+    end
     names = []
     if value.is_a?(Module)
       names.concat(value.methods(false).map { |name| name.to_s })
@@ -6419,7 +6426,7 @@ module Py
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
     end
-    if object == Integer && name == "from_bytes"
+    if object.equal?(Integer) && name == "from_bytes"
       data = args[0]
       order = args.length > 1 ? args[1] : "big"
       signed = args.length > 2 ? args[2] : false
@@ -6462,7 +6469,7 @@ module Py
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
     end
-    if object == Integer && name == "from_bytes"
+    if object.equal?(Integer) && name == "from_bytes"
       data = args[0]
       order = kwargs.key?("byteorder") ? kwargs["byteorder"] : (args.length > 1 ? args[1] : "big")
       signed = kwargs.key?("signed") ? kwargs["signed"] : (args.length > 2 ? args[2] : false)
@@ -6556,7 +6563,7 @@ module Py
         return object.py_throw(args[0], args.length > 1 ? args[1] : nil)
       end
     end
-    if object == Integer && name == "from_bytes"
+    if object.equal?(Integer) && name == "from_bytes"
       data = args[0]
       order = args.length > 1 ? args[1] : "big"
       signed = args.length > 2 ? args[2] : false
