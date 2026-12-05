@@ -25,8 +25,15 @@ type loopInfo struct {
 }
 
 type finallyBlock struct {
-	body  []ast.Stmt
-	depth int // ensureDepth before this finally was entered
+	body     []ast.Stmt
+	depth    int // ensureDepth before this finally was entered
+	executed int // register holding bool flag
+}
+
+type withManager struct {
+	reg    int
+	exited int
+	depth  int
 }
 
 type scope struct {
@@ -66,7 +73,7 @@ type scope struct {
 
 	loops        []loopInfo
 	ensureDepth  int
-	withManagers []int
+	withManagers []withManager
 	finallyStack []finallyBlock
 	lines        []bytecode.DebugLine
 }

@@ -61,32 +61,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			return
 		}
 		loop := s.loops[len(s.loops)-1]
-		var fbs []finallyBlock
-		for i := len(s.finallyStack) - 1; i >= 0; i-- {
-			fb := s.finallyStack[i]
-			if fb.depth >= loop.ensureDepth {
-				fbs = append(fbs, fb)
-			}
-		}
-		oldFinally := s.finallyStack
-		kept := make([]finallyBlock, 0, len(oldFinally))
-		for _, fb := range oldFinally {
-			if fb.depth < loop.ensureDepth {
-				kept = append(kept, fb)
-			}
-		}
-		s.finallyStack = kept
-		for _, fb := range fbs {
-			for _, stmt := range fb.body {
-				c.compileStmt(s, stmt)
-			}
-		}
-		s.finallyStack = oldFinally
-		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
-			nilReg := s.allocNil()
-			suppressed := s.alloc(1)
-			c.emitPyCall(s, "exit", []int{s.withManagers[i], nilReg}, suppressed)
-		}
+		c.emitUnwind(s, loop.ensureDepth)
 		s.asm.jmp(loop.breakTarget)
 	case *ast.Continue:
 		if len(s.loops) == 0 {
@@ -94,32 +69,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 			return
 		}
 		loop := s.loops[len(s.loops)-1]
-		var fbs []finallyBlock
-		for i := len(s.finallyStack) - 1; i >= 0; i-- {
-			fb := s.finallyStack[i]
-			if fb.depth >= loop.ensureDepth {
-				fbs = append(fbs, fb)
-			}
-		}
-		oldFinally := s.finallyStack
-		kept := make([]finallyBlock, 0, len(oldFinally))
-		for _, fb := range oldFinally {
-			if fb.depth < loop.ensureDepth {
-				kept = append(kept, fb)
-			}
-		}
-		s.finallyStack = kept
-		for _, fb := range fbs {
-			for _, stmt := range fb.body {
-				c.compileStmt(s, stmt)
-			}
-		}
-		s.finallyStack = oldFinally
-		for i := len(s.withManagers) - 1; i >= loop.ensureDepth && i >= 0; i-- {
-			nilReg := s.allocNil()
-			suppressed := s.alloc(1)
-			c.emitPyCall(s, "exit", []int{s.withManagers[i], nilReg}, suppressed)
-		}
+		c.emitUnwind(s, loop.ensureDepth)
 		s.asm.jmp(loop.continueTarget)
 	case *ast.Pass:
 	case *ast.Return:
@@ -136,6 +86,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		if s.kind == scopeMethod && s.methodName == "__init__" {
 			c.emitInitReturnCheck(s, dst)
 		}
+		c.emitUnwind(s, 0)
 		if s.generator {
 			out := s.alloc(1)
 			c.emitModuleCall(s, "PyCall", "generator_return", []int{dst}, out)
@@ -485,6 +436,67 @@ func (c *Compiler) compileAssert(s *scope, e *ast.Assert) {
 	s.asm.bind(ok)
 }
 
+func (c *Compiler) emitUnwind(s *scope, minDepth int) {
+	maxD := minDepth - 1
+	for _, fb := range s.finallyStack {
+		if fb.depth > maxD {
+			maxD = fb.depth
+		}
+	}
+	for _, wm := range s.withManagers {
+		if wm.depth > maxD {
+			maxD = wm.depth
+		}
+	}
+	for d := maxD; d >= minDepth; d-- {
+		for i := len(s.withManagers) - 1; i >= 0; i-- {
+			wm := s.withManagers[i]
+			if wm.depth != d {
+				continue
+			}
+			skip := s.asm.newLabel()
+			s.asm.jmpIf(bytecode.OpJMPIF, wm.exited, skip)
+			s.emit(bytecode.OpLOADTRUE, uint32(wm.exited))
+			nilReg := s.allocNil()
+			suppressed := s.alloc(1)
+			c.emitPyCall(s, "exit", []int{wm.reg, nilReg}, suppressed)
+			s.asm.bind(skip)
+		}
+		var fbs []finallyBlock
+		for i := len(s.finallyStack) - 1; i >= 0; i-- {
+			if s.finallyStack[i].depth == d {
+				fbs = append(fbs, s.finallyStack[i])
+			}
+		}
+		if len(fbs) > 0 {
+			oldFinally := s.finallyStack
+			kept := make([]finallyBlock, 0, len(oldFinally))
+			for _, fb := range oldFinally {
+				if fb.depth < minDepth {
+					kept = append(kept, fb)
+				}
+			}
+			s.finallyStack = kept
+			for _, fb := range fbs {
+				if fb.executed >= 0 {
+					skip := s.asm.newLabel()
+					s.asm.jmpIf(bytecode.OpJMPIF, fb.executed, skip)
+					s.emit(bytecode.OpLOADTRUE, uint32(fb.executed))
+					for _, stmt := range fb.body {
+						c.compileStmt(s, stmt)
+					}
+					s.asm.bind(skip)
+				} else {
+					for _, stmt := range fb.body {
+						c.compileStmt(s, stmt)
+					}
+				}
+			}
+			s.finallyStack = oldFinally
+		}
+	}
+}
+
 func (c *Compiler) compileWith(s *scope, e *ast.With, index int) {
 	if index >= len(e.Items) {
 		for _, stmt := range e.Body {
@@ -501,22 +513,29 @@ func (c *Compiler) compileWith(s *scope, e *ast.With, index int) {
 		c.assignTarget(s, item.OptionalVars, entered, false)
 	}
 
+	exited := s.alloc(1)
+	s.emit(bytecode.OpLOADFALSE, uint32(exited))
+
 	begin := s.asm.newLabel()
 	after := s.asm.newLabel()
 	done := s.asm.newLabel()
 	s.asm.bind(begin)
 	s.asm.addCatch(bytecode.CatchEnsure, begin, after, after)
 	s.ensureDepth++
-	s.withManagers = append(s.withManagers, manager)
+	s.withManagers = append(s.withManagers, withManager{reg: manager, exited: exited, depth: s.ensureDepth - 1})
 	c.compileWith(s, e, index+1)
 	s.withManagers = s.withManagers[:len(s.withManagers)-1]
 	s.ensureDepth--
 	s.asm.bind(after)
 	exc := s.alloc(1)
 	s.emit(bytecode.OpEXCEPT, uint32(exc))
+	reraise := s.asm.newLabel()
+	s.asm.jmpIf(bytecode.OpJMPIF, exited, reraise)
+	s.emit(bytecode.OpLOADTRUE, uint32(exited))
 	suppressed := s.alloc(1)
 	c.emitPyCall(s, "exit", []int{manager, exc}, suppressed)
 	s.asm.jmpIf(bytecode.OpJMPIF, suppressed, done)
+	s.asm.bind(reraise)
 	s.emit(bytecode.OpRAISEIF, uint32(exc))
 	s.asm.bind(done)
 }
@@ -687,10 +706,13 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 	s.asm.bind(beginLabel)
 
 	var rescueEnd, rescueTarget label
+	finallyExecuted := -1
 	if hasFinally {
+		finallyExecuted = s.alloc(1)
+		s.emit(bytecode.OpLOADFALSE, uint32(finallyExecuted))
 		s.asm.addCatch(bytecode.CatchEnsure, beginLabel, after, after)
 		s.ensureDepth++
-		s.finallyStack = append(s.finallyStack, finallyBlock{body: e.FinalBody, depth: s.ensureDepth - 1})
+		s.finallyStack = append(s.finallyStack, finallyBlock{body: e.FinalBody, depth: s.ensureDepth - 1, executed: finallyExecuted})
 	}
 	if hasHandlers {
 		rescueEnd = s.asm.newLabel()
@@ -721,11 +743,15 @@ func (c *Compiler) compileTry(s *scope, e *ast.Try) {
 		s.asm.bind(after)
 		exc := s.alloc(1)
 		s.emit(bytecode.OpEXCEPT, uint32(exc))
+		doneFinally := s.asm.newLabel()
+		s.asm.jmpIf(bytecode.OpJMPIF, finallyExecuted, doneFinally)
+		s.emit(bytecode.OpLOADTRUE, uint32(finallyExecuted))
 		sp := s.sp
 		for _, stmt := range e.FinalBody {
 			c.compileStmt(s, stmt)
 		}
 		s.sp = sp
+		s.asm.bind(doneFinally)
 		s.emit(bytecode.OpRAISEIF, uint32(exc))
 	} else {
 		s.asm.bind(after)
