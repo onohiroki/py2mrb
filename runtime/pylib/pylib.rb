@@ -264,6 +264,18 @@ module Py
       @step = step
     end
 
+    def ==(other)
+      other.is_a?(Py::Slice) && @start == other.start && @stop == other.stop && @step == other.step
+    end
+
+    def eql?(other)
+      self == other
+    end
+
+    def hash
+      [@start, @stop, @step].hash
+    end
+
     def to_s
       "slice(" + Py.repr(@start) + ", " + Py.repr(@stop) + ", " + Py.repr(@step) + ")"
     end
@@ -2872,6 +2884,10 @@ module Py
   end
 
   def self.isub(a, b)
+    if a.is_a?(Py::Set) && !a.is_a?(Py::FrozenSet) && b.is_a?(Py::Set)
+      a.difference_update(b)
+      return a
+    end
     augmented(a, b, "sub", "__isub__")
   end
 
@@ -2908,14 +2924,26 @@ module Py
   end
 
   def self.ibitor(a, b)
+    if a.is_a?(Py::Set) && !a.is_a?(Py::FrozenSet) && b.is_a?(Py::Set)
+      a.update(b)
+      return a
+    end
     augmented(a, b, "bitor", "__ior__")
   end
 
   def self.ibitxor(a, b)
+    if a.is_a?(Py::Set) && !a.is_a?(Py::FrozenSet) && b.is_a?(Py::Set)
+      a.symmetric_difference_update(b)
+      return a
+    end
     augmented(a, b, "bitxor", "__ixor__")
   end
 
   def self.ibitand(a, b)
+    if a.is_a?(Py::Set) && !a.is_a?(Py::FrozenSet) && b.is_a?(Py::Set)
+      a.intersection_update(b)
+      return a
+    end
     augmented(a, b, "bitand", "__iand__")
   end
 
@@ -4262,10 +4290,13 @@ module Py
       index = 0
     end
     if index.is_a?(Py::Slice)
+      if value.is_a?(Py::Dict)
+        raise Py::KeyError.new(index) unless value.key?(index)
+        return value[index]
+      end
       unless value.is_a?(Array) || value.is_a?(String) || value.is_a?(Py::Tuple) ||
              value.is_a?(Py::Range) || value.is_a?(Py::MemoryView) ||
-             value.is_a?(Py::ArrayModule::ArrayType) || value.is_a?(NamedTupleBase) ||
-             value.is_a?(Py::Dict)
+             value.is_a?(Py::ArrayModule::ArrayType) || value.is_a?(NamedTupleBase)
         return value.send("[]", index) if value.respond_to?("[]")
       end
       return getslice(value, index)
@@ -4358,6 +4389,10 @@ module Py
       raise Py::TypeError, "'bytes' object does not support item assignment"
     end
     if index.is_a?(Py::Slice)
+      if value.is_a?(Py::Dict)
+        value[index] = item
+        return item
+      end
       return setslice(value, index, item)
     end
     if value.is_a?(Py::Dict)
@@ -5998,7 +6033,7 @@ module Py
     end
     if object.is_a?(Module)
       variable = ("@" + name).to_sym
-      if object.instance_variable_defined?(variable)
+      if (object.instance_variable_defined?(variable) rescue false)
         object.instance_variable_get(variable)
       elsif constant_name?(name) && object.const_defined?(name)
         object.const_get(name)
@@ -6008,9 +6043,9 @@ module Py
     else
       klass = object.class
       variable = ("@" + name).to_sym
-      if object.instance_variable_defined?(variable)
+      if (object.instance_variable_defined?(variable) rescue false)
         object.instance_variable_get(variable)
-      elsif klass.instance_variable_defined?(variable)
+      elsif (klass.instance_variable_defined?(variable) rescue false)
         stored = klass.instance_variable_get(variable)
         return stored.get(object) if stored.is_a?(PropertyObject)
         if stored.is_a?(Proc) && !stored.is_a?(Method)
@@ -6207,8 +6242,10 @@ module Py
         if sent.is_a?(GeneratorSentException)
           if PyCall.custom_method(iterator, "throw")
             thrown = sent.exception
+            forwarded = thrown.respond_to?(:py_original) ? thrown.py_original : thrown
+            forwarded = thrown if forwarded.nil?
             method_name = PyCall.resolve_method_name(iterator, "throw")
-            item = iterator.method(method_name).call(thrown)
+            item = iterator.method(method_name).call(forwarded)
           else
             # PEP 380: if iterator has no throw(), raise the exception in the
             # delegating generator (do not treat as subiterator exhaustion).
@@ -9523,11 +9560,14 @@ class PyGenerator
 
   def py_throw(exception_type, value = nil)
     original = exception_type
+    forward = exception_type
     exception = if exception_type.is_a?(Py::BaseException)
+      forward = exception_type
       exception_type
     elsif exception_type.is_a?(Class)
       if exception_type <= Py::BaseException
         if !value.nil? && value.is_a?(exception_type)
+          forward = value
           value
         else
           inst_args = value.nil? ? [] : [value]
@@ -9535,15 +9575,17 @@ class PyGenerator
           unless inst.is_a?(Py::BaseException)
             raise Py::TypeError, "calling " + Py.repr(exception_type) + " should have returned an instance of BaseException, not " + Py.class_name(inst.class)
           end
+          forward = value.nil? ? original : inst
           inst
         end
       else
         raise Py::TypeError, "exceptions must derive from BaseException"
       end
     else
+      forward = exception_type
       GeneratorThrownValue.new(exception_type.to_s)
     end
-    exception.py_original = original if exception.respond_to?(:py_original=)
+    exception.py_original = forward if exception.respond_to?(:py_original=)
     if !@started
       @closed = true
       raise exception
