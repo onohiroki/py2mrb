@@ -11,6 +11,48 @@
 
 PY2MRB_MATH_DOMAIN_ERROR = Math::DomainError
 
+class PyTextIOWrapper
+  def initialize(io, name="<io>")
+    @io = io
+    @name = name
+  end
+  attr_reader :name
+
+  def write(*args)
+    @io.write(*args)
+  end
+
+  def read(*args)
+    @io.read(*args)
+  end
+
+  def readline(*args)
+    @io.readline(*args)
+  end
+
+  def flush
+    @io.flush if @io.respond_to?(:flush)
+    nil
+  end
+
+  def close
+    @io.close if @io.respond_to?(:close)
+    nil
+  end
+
+  def __repr__
+    "<_io.TextIOWrapper name=#{Py.repr(@name)} encoding='utf-8'>"
+  end
+
+  def to_s
+    __repr__
+  end
+
+  def inspect
+    __repr__
+  end
+end
+
 module Py
   class Bool; end
   class TypeMeta; end
@@ -1524,15 +1566,15 @@ module Py
     end
 
     def self.stdout
-      STDOUT
+      $__py_sys_stdout ||= PyTextIOWrapper.new(STDOUT, "<stdout>")
     end
 
     def self.stderr
-      STDERR
+      $__py_sys_stderr ||= PyTextIOWrapper.new(STDERR, "<stderr>")
     end
 
     def self.stdin
-      STDIN
+      $__py_sys_stdin ||= PyTextIOWrapper.new(STDIN, "<stdin>")
     end
 
     def self.maxsize
@@ -10852,7 +10894,8 @@ module PyCall
   end
 
   def self.snapshot_frames
-    Py.tuple(frames.dup)
+    copied = frames.map { |f| TracebackFrame.new(f.filename, f.lineno, f.name) }
+    Py.tuple(copied)
   end
 
   def self.frame_depth
