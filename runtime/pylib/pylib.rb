@@ -5908,13 +5908,15 @@ module Py
       return Proc.new { |*parts| bytes_method(object, name, parts) }
     end
     if object.is_a?(Py::MemoryView)
-      return Proc.new do |*parts|
-        if name == "tobytes"
-          Py::Bytes.new(object.tobytes)
-        elsif name == "tolist"
-          object.tolist
-        else
-          bytes_method(object.tobytes, name, parts)
+      if name == "tobytes" || name == "tolist" || name == "hex"
+        return Proc.new do |*parts|
+          if name == "tobytes"
+            Py::Bytes.new(object.tobytes)
+          elsif name == "tolist"
+            object.tolist
+          else
+            bytes_method(object.tobytes, name, parts)
+          end
         end
       end
     end
@@ -6052,6 +6054,9 @@ module Py
     end
     if object.is_a?(NamedTupleBase)
       raise Py::AttributeError, "can't set attribute"
+    end
+    if object.is_a?(Py::Slice) && (name == "start" || name == "stop" || name == "step")
+      raise Py::AttributeError, "readonly attribute"
     end
     if object.is_a?(Class) &&
        (object.equal?(Integer) || object.equal?(Float) || object.equal?(String) ||
@@ -6630,8 +6635,9 @@ module Py
         return Py::Bytes.new(object.tobytes)
       elsif name == "tolist"
         return object.tolist
+      elsif name == "hex"
+        return bytes_method(object.tobytes, name, args)
       end
-      return bytes_method(object.tobytes, name, args)
     elsif object.is_a?(String)
       return string_method(object, name, args)
     elsif object.is_a?(Array)
@@ -7723,9 +7729,23 @@ module Py
     when "count"
       value.to_a.count(args[0])
     when "index"
-      index = value.to_a.index(args[0])
-      raise Py::ValueError, "tuple.index(x): x not in tuple" if index.nil?
-      index
+      arr = value.to_a
+      start = args.length > 1 ? args[1] : 0
+      stop = args.length > 2 ? args[2] : arr.length
+      start = 1 if start.equal?(true)
+      start = 0 if start.equal?(false)
+      stop = 1 if stop.equal?(true)
+      stop = 0 if stop.equal?(false)
+      start += arr.length if start < 0
+      stop += arr.length if stop < 0
+      start = 0 if start < 0
+      stop = arr.length if stop > arr.length
+      i = start
+      while i < stop
+        return i if Py.eq(arr[i], args[0])
+        i += 1
+      end
+      raise Py::ValueError, "tuple.index(x): x not in tuple"
     else
       value.send(name, *args)
     end
