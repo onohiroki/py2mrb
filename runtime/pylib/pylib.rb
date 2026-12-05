@@ -5889,7 +5889,15 @@ module Py
       return Proc.new { |*parts| bytes_method(object, name, parts) }
     end
     if object.is_a?(Py::MemoryView)
-      return Proc.new { |*parts| bytes_method(object.tobytes, name, parts) }
+      return Proc.new do |*parts|
+        if name == "tobytes"
+          Py::Bytes.new(object.tobytes)
+        elsif name == "tolist"
+          object.tolist
+        else
+          bytes_method(object.tobytes, name, parts)
+        end
+      end
     end
     if object.is_a?(Integer) && (name == "to_bytes" || name == "bit_length")
       return Proc.new { |*parts| call_method(object, name, *parts) }
@@ -6599,6 +6607,11 @@ module Py
     if object.is_a?(Py::Bytes)
       return bytes_method(object, name, args)
     elsif object.is_a?(Py::MemoryView)
+      if name == "tobytes"
+        return Py::Bytes.new(object.tobytes)
+      elsif name == "tolist"
+        return object.tolist
+      end
       return bytes_method(object.tobytes, name, args)
     elsif object.is_a?(String)
       return string_method(object, name, args)
@@ -10852,7 +10865,7 @@ module PyCall
   def self.raise_from(exception, cause)
     if exception.is_a?(Py::BaseException)
       exception.py_cause = cause
-      exception.py_suppress_context = cause.nil?
+      exception.py_suppress_context = true
       PyCall.annotate(exception)
     end
     raise exception
