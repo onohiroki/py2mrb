@@ -2,7 +2,7 @@
 
 This document is the normative specification for the **v0.1 subset** of
 py2mrb. It describes how Python constructs are represented, lowered, and
-executed on mruby 4.0.0. It is provisional until the corresponding milestone
+executed on mruby 4.1.1. It is provisional until the corresponding milestone
 lands; each section names the milestone that adds test coverage.
 
 The grammar target is **Python 3.13**, matching the pure-Go `grove` parser.
@@ -10,7 +10,7 @@ Python 3.14-only syntax (t-strings and PEP 758 parenthesis-free `except`
 tuples) is rejected until the parser supports it.
 
 The reference for behavior is **CPython 3.13**. The reference for bytecode
-validity is **go-mrbvm** and **mruby 4.0.0**. The reference is not Ruby: where
+validity is **go-mrbvm** and **mruby 4.1.1**. The reference is not Ruby: where
 Python and Ruby disagree, this document and `runtime/pylib` define the Python
 behavior.
 
@@ -233,7 +233,7 @@ Rules:
 - Mixed `int`/`float` arithmetic promotes to float. Very large integers may
   lose precision when compared with or converted to floats; the result
   follows the target VM's double arithmetic.
-- `int` is arbitrary precision. The C mruby 4.0.0 build must include bigint
+- `int` is arbitrary precision. The C mruby 4.1.1 build must include bigint
   support; `go-mrbvm` provides it natively. A decimal literal longer than 255
   digits exceeds the RITE bigint pool entry and is built at run time with
   `Py.int_from_str`; CPython's 4,300-digit conversion limit is enforced at

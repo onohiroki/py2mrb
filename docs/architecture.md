@@ -1,9 +1,9 @@
 # Architecture
 
-`py2mrb` compiles Python 3 source to mruby 4.0.0 bytecode. The compiler and
+`py2mrb` compiles Python 3 source to mruby 4.1.1 bytecode. The compiler and
 parser are written in Go; bytecode is emitted directly. The runtime side is
 the separate [`go-mrbvm`](https://github.com/onohiroki/go-mrbvm) repository;
-C mruby 4.0.0 is the reference implementation.
+C mruby 4.1.1 is the reference implementation.
 
 This document describes the compiler design. The code generator is not
 implemented yet; the frontend is wired and covered by the CPython test-suite
@@ -43,7 +43,7 @@ RITE 04.00 (.mrb)
     +-----------------------------+
     |                             |
     v                             v
-go-mrbvm                      mruby 4.0.0
+go-mrbvm                      mruby 4.1.1
 ```
 
 There is no CPython process and no JSON AST in the build path. CPython is used
@@ -416,7 +416,7 @@ It is the authority for Python semantics at run time:
 Implementing the runtime in Ruby has three properties:
 
 - the compiler binary does not embed a Python-specific native library;
-- the same `.mrb` works on `go-mrbvm` and C mruby 4.0.0;
+- the same `.mrb` works on `go-mrbvm` and C mruby 4.1.1;
 - the semantics are testable as ordinary mruby code.
 
 Performance-critical helpers can later be reimplemented as native functions

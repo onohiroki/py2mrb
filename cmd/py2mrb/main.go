@@ -1,4 +1,4 @@
-// Command py2mrb compiles Python 3 source to mruby 4.0.0 bytecode.
+// Command py2mrb compiles Python 3 source to mruby 4.1.1 bytecode.
 package main
 
 import (
@@ -153,7 +153,7 @@ func normalizeArgs(args []string) []string {
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: py2mrb [options] program.py
 
-py2mrb compiles a subset of Python 3 to mruby 4.0.0 bytecode.
+py2mrb compiles a subset of Python 3 to mruby 4.1.1 bytecode.
 
 options:
   -c              check syntax only

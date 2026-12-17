@@ -1,6 +1,6 @@
 # py2mrb
 
-**py2mrb** compiles a practical subset of **Python 3** to **mruby 4.0.0
+**py2mrb** compiles a practical subset of **Python 3** to **mruby 4.1.1
 bytecode** (RITE 04.00). It is the Python front end of the pure-Go mruby
 toolchain:
 
@@ -18,7 +18,7 @@ no Ruby source is generated in the normal pipeline.
 
 > **Status: core M1–M4 features are implemented.** py2mrb compiles a
 > substantial Python 3.13 subset to RITE 04.00 and runs the result on both
-> `go-mrbvm` and mruby 4.0.0. The repository includes a conformance corpus, a
+> `go-mrbvm` and mruby 4.1.1. The repository includes a conformance corpus, a
 > CPython parse gate, a MicroPython test-suite baseline, and an initial CPython
 > unittest runner. Generators, basic `match`, project imports, and binary data
 > (`bytes`/`bytearray`/`memoryview`), keyword arguments, decorators, relative
@@ -95,7 +95,7 @@ RITE 04.00 (.mrb)
     +-----------------------------+
     |                             |
     v                             v
-go-mrbvm                      mruby 4.0.0
+go-mrbvm                      mruby 4.1.1
 (pure-Go VM)                  (reference VM)
 ```
 
@@ -112,7 +112,7 @@ py2mrb lowers Python to mruby bytecode itself:
   dependency. It does not depend on `go-mrbc`'s Ruby parser or compiler.
 - Python semantics are implemented in the lowering and the `Py` runtime,
   rather than being delegated to Ruby methods with different behavior.
-- The generated `.mrb` runs on `go-mrbvm` and on C mruby 4.0.0 without a
+- The generated `.mrb` runs on `go-mrbvm` and on C mruby 4.1.1 without a
   Python installation.
 - A Ruby-source backend may be added as a **test oracle**, but it is not the
   production pipeline.
@@ -141,7 +141,7 @@ subprocess.
 
 - Compile a practical subset of Python 3 with behavior that matches CPython
   on that subset.
-- Emit RITE 04.00 bytecode accepted by both `go-mrbvm` and mruby 4.0.0.
+- Emit RITE 04.00 bytecode accepted by both `go-mrbvm` and mruby 4.1.1.
 - Reject unsupported syntax with a clear, located compile error instead of
   silently miscompiling it.
 - Keep the compiler a single static Go binary with no cgo and no runtime
@@ -159,7 +159,7 @@ subprocess.
 - Running Python source at run time. py2mrb is an ahead-of-time compiler, not
   an interpreter.
 - Byte-for-byte parity with `mrbc`. The reference for behavior is CPython;
-  the reference for bytecode validity is `go-mrbvm` and mruby 4.0.0.
+  the reference for bytecode validity is `go-mrbvm` and mruby 4.1.1.
 - Performance work before correctness. The first backend emits
   straightforward bytecode, like `go-mrbc` does.
 
@@ -271,7 +271,7 @@ application.
 
 ```text
 Python source ──▶ py2mrb ──▶ RITE 04.00 ──▶ go-mrbvm
-                                      └──▶ mruby 4.0.0 (reference)
+                                      └──▶ mruby 4.1.1 (reference)
 
 Ruby source   ──▶ go-mrbc ─▶ RITE 04.00 ──▶ go-mrbvm
 ```
@@ -319,11 +319,11 @@ py2mrb/
 ## Requirements
 
 - Go 1.24.6 or newer
-- `go-mrbc` v0.1.1 (`gomrbc`) to build `runtime/pylib/pylib.mrb`
+- `go-mrbc` v0.3.0 (`gomrbc`) to build `runtime/pylib/pylib.mrb`
 - Python 3.13 or newer **only** for the CPython test-suite conformance gate
   (the build and compiled programs do not need Python)
-- `go-mrbvm` v0.1.6 or newer for execution tests
-- mruby 4.0.0 (`mruby`, `mrbc`) for reference tests
+- `go-mrbvm` v0.3.0 for execution tests
+- mruby 4.1.1 (`mruby`, `mrbc`) for reference tests
 - A VM with arbitrary-precision integers for large Python `int` values
   (`go-mrbvm` supports them; C mruby needs the bigint gem)
 
@@ -352,7 +352,7 @@ Run the corpus on both VMs:
 
 ```sh
 GOMRBC=/path/to/gomrbc make pylib
-RBENV_VERSION=mruby-4.0.0 \
+RBENV_VERSION=mruby-4.1.1 \
 GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
 ```
 

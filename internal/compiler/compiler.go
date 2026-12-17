@@ -1,4 +1,4 @@
-// Package compiler lowers the grove Python AST to mruby 4.0.0 bytecode.
+// Package compiler lowers the grove Python AST to mruby 4.1.1 bytecode.
 package compiler
 
 import (

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Compile and run the pinned CPython test suite subset on a mruby VM.
 #
-#   RBENV_VERSION=mruby-4.0.0 MRUBY=mruby make cpython-tests
+#   RBENV_VERSION=mruby-4.1.1 MRUBY=mruby make cpython-tests
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)

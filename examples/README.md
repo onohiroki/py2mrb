@@ -19,7 +19,7 @@ gomruby hello.mrb
 | `hello.py` | functions, f-strings, `for`, lists | `hello, alice` / `hello, bob` |
 | `fizzbuzz.py` | `range`, `if`/`elif`/`else`, modulo, `print` | the usual FizzBuzz sequence 1–15 |
 
-The same compiled `.mrb` should also run on mruby 4.0.0:
+The same compiled `.mrb` should also run on mruby 4.1.1:
 
 ```sh
 mruby hello.mrb

@@ -6,13 +6,13 @@
 
 ## 1. 目的と現状
 
-Python 3 の実用サブセットを mruby 4.0.0 のバイトコード（RITE 04.00）へ
+Python 3 の実用サブセットを mruby 4.1.1 のバイトコード（RITE 04.00）へ
 事前コンパイルする、純 Go の単一バイナリを提供します。
 
 - 入力: Python 3.13 文法のソース
 - パーサ: 純 Go の [`grove`](https://github.com/ludo-technologies/grove)
 - 出力: `bytecode.Irep` または `.mrb`
-- 実行: `go-mrbvm`（純 Go）および mruby 4.0.0（参照）
+- 実行: `go-mrbvm`（純 Go）および mruby 4.1.1（参照）
 - 対象: クローズドワールドのマクロ言語。`eval`、動的 import、
   サードパーティライブラリ、並行処理は対象外
 - 非目標: CPython 完全互換、インタプリタ、JIT、標準ライブラリ全体
@@ -23,7 +23,7 @@ Python 3 の実用サブセットを mruby 4.0.0 のバイトコード（RITE 04
 - **M1〜M4 の主要機能を実装済み。** 式、制御構文、関数、クロージャ、
   クラス、例外、`with`、内包表記、ジェネレータ、基本的な `match`、
   デコレータの一部、プロジェクト内 import と実行時モジュールシムが
-  `go-mrbvm` と mruby 4.0.0 の両方で動作する。
+  `go-mrbvm` と mruby 4.1.1 の両方で動作する。
 - **未実装。** ジェネレータの `send`/`throw`/`close`、match の残余・
   位置クラスパターン、`**kwargs`・キーワード専用引数、多重継承、
   相対 import・`import *`、`bytes`、標準ライブラリの大部分。
@@ -40,7 +40,7 @@ Python ソース
   → internal/codegen（irep 構築）
   → go-mrbc/bytecode（RITE モデル・命令エンコード）
   → .mrb
-  → go-mrbvm / mruby 4.0.0（pylib.mrb を先にロード）
+  → go-mrbvm / mruby 4.1.1（pylib.mrb を先にロード）
 ```
 
 本番経路で Ruby ソースは生成しません。`go-mrbc` の internal パッケージには
@@ -123,7 +123,7 @@ AST 契約とアダプタだけを変えれば済みます。
 
 - `print("hello")`、算術、変数、`if`、`while` が `go-mrbvm` で CPython と
   同じ stdout を出す
-- 同じ `.mrb` が mruby 4.0.0 でも動く
+- 同じ `.mrb` が mruby 4.1.1 でも動く
 - エラーに `file:line:col` が付く
 - `make cpython-parse` が通る
 - `go test ./...` と fuzz が通る
@@ -148,7 +148,7 @@ AST 契約とアダプタだけを変えれば済みます。
 - 引数束縛のエラー（重複、不足、未知キーワード）が Python と同じ分類
 - スライスと負インデックスの境界テストが通る
 - 構文エラーのスニペットが CPython と同じ位置で拒否される
-- bigint 必要なケースを除き mruby 4.0.0 でも一致
+- bigint 必要なケースを除き mruby 4.1.1 でも一致
 
 ### M3: クラス・例外・with
 
@@ -443,7 +443,7 @@ py2mrb -g -o prog.mrb prog.py
 5. **`Py::Tuple` / `Py::Dict` の初期実装範囲。** 最初は Hash の薄いラッパに
    し、キー正規化だけ実装する案。
 6. **`pylib` の配布方法。** v0.1 は `-r`、v0.3 で `gomrbpack` 同梱。
-7. **C mruby 4.0.0 の bigint ビルド手順。** CI で再現できる形にする。
+7. **C mruby 4.1.1 の bigint ビルド手順。** CI で再現できる形にする。
 8. **浮動小数点の `repr`。** CPython と完全一致させる範囲。M2 で共通
    ケース、M5 で境界ケースを決める。
 
@@ -467,5 +467,5 @@ py2mrb -g -o prog.mrb prog.py
 - [gopapy](https://github.com/tamnd/gopapy)
 - [go-mrbc のアーキテクチャ](https://github.com/onohiroki/go-mrbc/blob/main/docs/architecture.md)
 - [go-mrbvm の設計](https://github.com/onohiroki/go-mrbvm/blob/main/docs/architecture.md)
-- [mruby 4.0.0](https://github.com/mruby/mruby)
+- [mruby 4.1.1](https://github.com/mruby/mruby)
 - [CPython 3.13](https://github.com/python/cpython/tree/3.13)

@@ -21,7 +21,7 @@ packages, or concurrency.
 | **M5** | v0.1 | Stdlib subset, differential harness, CLI, docs, release | In progress |
 
 The compiler currently produces bytecode for the core corpus and runs it on
-both `go-mrbvm` and mruby 4.0.0. Remaining v0.1 work is the differential
+both `go-mrbvm` and mruby 4.1.1. Remaining v0.1 work is the differential
 harness, expanded builtins and standard modules, and release packaging.
 
 ```text
@@ -75,7 +75,7 @@ Exit criteria:
 
 - `hello.py` and a 15-program corpus produce the same stdout as CPython on
   `go-mrbvm`;
-- the same bytecode runs on mruby 4.0.0 for the subset;
+- the same bytecode runs on mruby 4.1.1 for the subset;
 - compile errors carry file/line/column;
 - the CPython 3.13 test-suite gate still passes;
 - malformed input never panics;
@@ -106,7 +106,7 @@ Exit criteria:
 
 - a 40-program corpus covering numbers, strings, containers, recursion, and
   iteration matches CPython on `go-mrbvm`;
-- the same corpus passes on mruby 4.0.0 except for cases that require the
+- the same corpus passes on mruby 4.1.1 except for cases that require the
   bigint gem, which are marked;
 - argument-binding error cases match Python `TypeError` behavior;
 - slicing and negative-index tests pass;
@@ -174,7 +174,7 @@ Work:
 - CLI compatibility: `-oFILE`, `-o -`, `--`, `-I`;
 - debug information (`DBG`, `LVAR`) and source-mapped tracebacks;
 - `pylib.mrb` build target and loading instructions for `go-mrbvm` and
-  mruby 4.0.0;
+  mruby 4.1.1;
 - user documentation: support matrix, divergences, embedding guide, examples;
 - release checklist, `THIRD_PARTY_LICENSES.md`, and tagged module;
 - CPython behavioral harness spike: minimal `unittest`/`test.support` shim and

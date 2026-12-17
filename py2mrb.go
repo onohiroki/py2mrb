@@ -1,4 +1,4 @@
-// Package py2mrb compiles a practical subset of Python 3 to mruby 4.0.0
+// Package py2mrb compiles a practical subset of Python 3 to mruby 4.1.1
 // bytecode (RITE 04.00).
 //
 // The compiler is written in Go. Python source is parsed by the pure-Go
@@ -26,10 +26,10 @@ import (
 
 const (
 	// Version is the py2mrb release version.
-	Version = "0.1.0"
+	Version = "0.3.0"
 
 	// Target describes the bytecode target.
-	Target = "mruby 4.0.0 / RITE 04.00"
+	Target = "mruby 4.1.1 / RITE 04.00"
 
 	// Grammar describes the Python grammar accepted by the frontend.
 	Grammar = "Python 3.13"

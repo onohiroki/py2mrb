@@ -55,9 +55,9 @@ jobs:
         with:
           ruby-version: "3.3"
 
-      - name: Build mruby 4.0.0
+      - name: Build mruby 4.1.1
         run: |
-          git clone --depth 1 --branch 4.0.0 https://github.com/mruby/mruby.git mruby
+          git clone --depth 1 --branch 4.1.1 --recurse-submodules --shallow-submodules https://github.com/mruby/mruby.git mruby
           cd mruby
           rake
 
@@ -66,8 +66,8 @@ jobs:
 
       - name: Install gomrbc and gomruby
         run: |
-          go install github.com/onohiroki/go-mrbc/cmd/gomrbc@v0.1.1
-          go install github.com/onohiroki/go-mrbvm/cmd/gomruby@v0.1.6
+          go install github.com/onohiroki/go-mrbc/cmd/gomrbc@v0.3.0
+          go install github.com/onohiroki/go-mrbvm/cmd/gomruby@v0.3.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Build pylib and run the corpus

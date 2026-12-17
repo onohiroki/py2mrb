@@ -1,6 +1,6 @@
 # py2mrb
 
-**py2mrb** は、**Python 3** の実用的なサブセットを **mruby 4.0.0 のバイトコード**
+**py2mrb** は、**Python 3** の実用的なサブセットを **mruby 4.1.1 のバイトコード**
 （RITE 04.00）へコンパイルする、Go 製のコンパイラです。純 Go の mruby
 ツールチェーンでは 3 つ目のリポジトリになります。
 
@@ -16,7 +16,7 @@
 返します。py2mrb は Ruby ソースを経由せず、直接バイトコードを生成します。
 
 > **Status: M1〜M4 の主要機能を実装済み。** Python 3.13 の広いサブセットを
-> RITE 04.00 へコンパイルし、`go-mrbvm` と mruby 4.0.0 の両方で実行できます。
+> RITE 04.00 へコンパイルし、`go-mrbvm` と mruby 4.1.1 の両方で実行できます。
 > コーパステスト、CPython パースゲート、MicroPython テストのベースラインを
 > 備えています。ジェネレータ、基本的な `match`、プロジェクト内 import、
 > バイナリデータ（`bytes`/`bytearray`/`memoryview`）、キーワード引数、
@@ -89,7 +89,7 @@ RITE 04.00（.mrb）
     +-----------------------------+
     |                             |
     v                             v
-go-mrbvm                      mruby 4.0.0
+go-mrbvm                      mruby 4.1.1
 （純 Go VM）                  （参照 VM）
 ```
 
@@ -104,7 +104,7 @@ go-mrbvm                      mruby 4.0.0
   依存しません。
 - Python の意味論は lowering と `Py` ランタイムで実装します。振る舞いの
   異なる Ruby メソッドに処理を委ねません。
-- 生成した `.mrb` は Python 環境なしで `go-mrbvm` と C mruby 4.0.0 の両方で
+- 生成した `.mrb` は Python 環境なしで `go-mrbvm` と C mruby 4.1.1 の両方で
   実行できます。
 - Ruby ソース出力は**テスト用オラクル**として追加する可能性がありますが、
   本番のパイプラインではありません。
@@ -129,7 +129,7 @@ go-mrbvm                      mruby 4.0.0
 ## 目標
 
 - CPython と振る舞いが一致する Python 3 の実用サブセットをコンパイルする。
-- `go-mrbvm` と mruby 4.0.0 の両方が受け付ける RITE 04.00 を出力する。
+- `go-mrbvm` と mruby 4.1.1 の両方が受け付ける RITE 04.00 を出力する。
 - 未対応構文は黙って誤コンパイルせず、位置情報付きの明確なエラーで拒否する。
 - cgo も実行時 Python 依存もない単一の静的 Go バイナリにする。
 - エントリモジュールと、それが import するプロジェクト内モジュールを
@@ -141,7 +141,7 @@ go-mrbvm                      mruby 4.0.0
   スレッド、`eval`/`exec`、動的 import、標準ライブラリ全体）。
 - Python ソースの実行時解釈。py2mrb は事前コンパイラです。
 - `mrbc` とのバイトコード完全一致。振る舞いの参照は CPython、バイトコードの
-  参照は `go-mrbvm` と mruby 4.0.0 です。
+  参照は `go-mrbvm` と mruby 4.1.1 です。
 - 正しさより先の最適化。最初のバックエンドは `go-mrbc` と同様に素直な
   バイトコードを出力します。
 
@@ -232,7 +232,7 @@ binary, err := bytecode.DumpBinary(irep)
 
 ```text
 Python ソース ──▶ py2mrb ──▶ RITE 04.00 ──▶ go-mrbvm
-                                       └──▶ mruby 4.0.0（参照）
+                                       └──▶ mruby 4.1.1（参照）
 
 Ruby ソース   ──▶ go-mrbc ─▶ RITE 04.00 ──▶ go-mrbvm
 ```
@@ -261,11 +261,11 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 ## 必要条件
 
 - Go 1.24.6 以上
-- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.1.1（`gomrbc`）
+- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.3.0（`gomrbc`）
 - CPython テストスイートの検証にのみ Python 3.13 以上（ビルドと生成
   プログラムの実行には不要）
-- 実行テスト用に `go-mrbvm` v0.1.6 以上
-- 参照テスト用に mruby 4.0.0（`mruby`、`mrbc`）
+- 実行テスト用に `go-mrbvm` v0.3.0
+- 参照テスト用に mruby 4.1.1（`mruby`、`mrbc`）
 - 大きな `int` を扱う場合は多倍長整数対応 VM（`go-mrbvm` は対応。C mruby
   は bigint gem が必要）
 
@@ -294,7 +294,7 @@ MRUBY=mruby GOMRUBY=/path/to/gomruby make verify
 
 ```sh
 GOMRBC=/path/to/gomrbc make pylib
-RBENV_VERSION=mruby-4.0.0 \
+RBENV_VERSION=mruby-4.1.1 \
 GOMRUBY=/path/to/gomruby MRUBY=mruby make corpus
 ```
 
