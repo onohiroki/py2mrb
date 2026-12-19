@@ -254,7 +254,6 @@ before the program that imports it; see
 import (
     "context"
 
-    "github.com/onohiroki/go-mrbc/bytecode"
     "github.com/onohiroki/py2mrb"
 )
 
@@ -262,13 +261,27 @@ if err := py2mrb.Check("macro.py", source); err != nil {
     // Syntax error with file, line, and column.
 }
 
-irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
-binary, err := bytecode.DumpBinary(irep)
+binary, err := py2mrb.CompileBytes(ctx, source, py2mrb.Options{
+    FilePath: "macro.py",
+    Runtime:  pylib, // optional embedded runtime bytecode
+})
 
 // Compile an importable module that registers itself in PyHostBridge on run.
-module, err := py2mrb.CompileModule(ctx, "rayweave", moduleSource, py2mrb.Options{FilePath: "rayweave.py"})
-moduleBinary, err := bytecode.DumpBinary(module)
+moduleBinary, err := py2mrb.CompileModuleBytes(ctx, "rayweave", moduleSource, py2mrb.Options{
+    FilePath: "rayweave.py",
+})
 ```
+
+`CompileBytes` and `CompileModuleBytes` write the compiler name `PY2M` into the
+RITE header and append a generic `META` section describing the language and
+runtime requirement (`language=python`, `requires=pylib`, `embedded=pylib` when
+the runtime is embedded, and `module=NAME` for `-m` modules). Hosts can call
+`py2mrb.ReadMetadata(data)` to inspect those fields before executing the
+bytecode; see [Bytecode metadata](docs/embedding.md#bytecode-metadata).
+
+`Compile` and `CompileModule` still return a `*bytecode.Irep` for direct use
+with `go-mrbvm`; serialize them with `py2mrb.DumpBinary` when the header and
+`META` section are wanted.
 
 For an embedded macro, compile at build time, commit the `.mrb`, and embed it:
 

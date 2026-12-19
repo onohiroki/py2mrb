@@ -60,7 +60,8 @@ func Check(filename string, src []byte) error {
 
 // Compile parses src and lowers it to an mruby irep.
 //
-// The returned irep can be serialized with bytecode.DumpBinary or passed
+// The returned irep can be serialized with py2mrb.DumpBinary (which stamps the
+// PY2M compiler name and META section) or bytecode.DumpBinary, or passed
 // directly to go-mrbvm. Compilation errors carry file, line, and column
 // information.
 func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, error) {
@@ -98,6 +99,33 @@ func CompileModule(ctx context.Context, name string, src []byte, opts Options) (
 		DebugInfo:  opts.DebugInfo,
 		LoadModule: projectLoader(opts),
 		Runtime:    opts.Runtime,
+	})
+}
+
+// CompileBytes parses src, lowers it to an mruby irep, and serializes it as a
+// RITE 04.00 binary stamped with py2mrb's compiler name and META metadata.
+func CompileBytes(ctx context.Context, src []byte, opts Options) ([]byte, error) {
+	irep, err := Compile(ctx, src, opts)
+	if err != nil {
+		return nil, err
+	}
+	return DumpBinary(irep, DumpOptions{
+		DebugInfo:       opts.DebugInfo,
+		RuntimeEmbedded: len(opts.Runtime) > 0,
+	})
+}
+
+// CompileModuleBytes is CompileModule followed by DumpBinary. The META
+// metadata records compiler=py2mrb and module=name.
+func CompileModuleBytes(ctx context.Context, name string, src []byte, opts Options) ([]byte, error) {
+	irep, err := CompileModule(ctx, name, src, opts)
+	if err != nil {
+		return nil, err
+	}
+	return DumpBinary(irep, DumpOptions{
+		DebugInfo:       opts.DebugInfo,
+		RuntimeEmbedded: len(opts.Runtime) > 0,
+		ModuleName:      name,
 	})
 }
 

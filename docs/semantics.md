@@ -54,6 +54,11 @@ at compile time.
   `import NAME` at run time. Module globals are initialized to `Py::UNDEFINED`,
   so an unassigned or deleted global is absent from the module namespace and
   raises `NameError` if read from module code.
+- `py2mrb.DumpBinary` / `CompileBytes` / `CompileModuleBytes` write `PY2M` in
+  the RITE header compiler-name field and add a `META` section recording
+  `language=python`, `requires=pylib`, and `embedded=pylib` when the runtime is
+  embedded. The metadata does not change program semantics; it lets a host
+  decide whether to preload `pylib.mrb` before executing the bytecode.
 - Standard modules are runtime objects (`Py::Math`, `Py::Sys`, `Py::GC`,
   `Py::IO`, ...). Unknown modules are imported at run time and raise
   `ImportError`.

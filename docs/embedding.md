@@ -128,6 +128,63 @@ The embedded module code registers itself through
 the registration name is only a module-name key, any host can choose any
 import name and provide any number of precompiled Python modules the same way.
 
+## Bytecode metadata
+
+Every binary written by `py2mrb.DumpBinary`, `CompileBytes`, or
+`CompileModuleBytes` carries two generic markers:
+
+- the RITE header compiler-name field (offset 12–15) is `PY2M` with compiler
+  version `0000`;
+- a `META` optional section sits after `IREP`/`DBG`/`LVAR` and immediately
+  before `END`.
+
+The `META` payload is UTF-8 `key=value` text starting with the format line
+`rite-meta/1`:
+
+```text
+rite-meta/1
+language=python
+compiler=py2mrb
+compiler_version=0.3.0
+requires=pylib
+embedded=pylib
+module=rayweave
+```
+
+- `language` and `compiler` identify the source language and compiler.
+- `requires` names runtimes the bytecode needs before it can run. Python code
+  records `requires=pylib`.
+- `embedded` names runtimes already included in the same `.mrb`. It is present
+  unless the binary was compiled with `-no-runtime` (or without
+  `Options.Runtime`).
+- `module` is present only for `-m NAME` precompiled modules.
+- Keys may repeat where values are sets (`requires`, `embedded`); unknown keys
+  are ignored by hosts. Values may not contain newlines or NUL.
+
+`META` is last so existing RITE loaders stay compatible: mruby 4.1.1 stops
+scanning sections when it meets the unknown `META` id and runs the already
+loaded `IREP`/`DBG`/`LVAR` sections, while go-mrbc and go-mrbvm skip unknown
+sections by size. Binaries without `META` (for example `mrbc` output) are
+ordinary RITE bytecode.
+
+A host can inspect the metadata without decoding ireps or executing code:
+
+```go
+meta, found, err := py2mrb.ReadMetadata(data)
+if err != nil {
+    return err // malformed RITE container or META payload
+}
+if found && meta.Language == "python" {
+    if meta.RequiresRuntime(py2mrb.RuntimePylib) && !meta.EmbedsRuntime(py2mrb.RuntimePylib) {
+        // Execute the host's bundled pylib.mrb in the same VM first.
+    }
+}
+```
+
+Reject unknown `requires` entries or unsupported `rite-meta/N` formats before
+execution. A binary with `embedded=pylib` includes the runtime child irep and
+does not need a separate preload.
+
 ## Capability allowlist
 
 By default only the built-in runtime modules are visible. An embedding can
@@ -158,8 +215,11 @@ or `mrbvm.Options`:
 
 1. create the VM state;
 2. define or evaluate `$py2mrb_host_setup` before executing the program;
-3. the embedded runtime calls it after defining `PyHostBridge`;
-4. execute the compiled `.mrb` (and any precompiled module `.mrb` files before
+3. read each `.mrb` with `py2mrb.ReadMetadata`; if `requires=pylib` is present
+   without `embedded=pylib`, execute the host's bundled `pylib.mrb` first;
+4. the embedded runtime calls the host setup hook after defining
+   `PyHostBridge`;
+5. execute the compiled `.mrb` (and any precompiled module `.mrb` files before
    the program that imports them).
 
 `examples/embedding/` contains a runnable Ruby-host example, and

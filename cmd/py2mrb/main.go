@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/onohiroki/go-mrbc/bytecode"
 	"github.com/onohiroki/py2mrb"
 )
 
@@ -92,17 +91,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
-	var irep *bytecode.Irep
+	var binary []byte
 	if moduleName != "" {
-		irep, err = py2mrb.CompileModule(context.Background(), moduleName, src, opts)
+		binary, err = py2mrb.CompileModuleBytes(context.Background(), moduleName, src, opts)
 	} else {
-		irep, err = py2mrb.Compile(context.Background(), src, opts)
+		binary, err = py2mrb.CompileBytes(context.Background(), src, opts)
 	}
-	if err != nil {
-		fmt.Fprintf(stderr, "py2mrb: %v\n", err)
-		return 1
-	}
-	binary, err := bytecode.DumpBinaryWithOptions(irep, bytecode.DumpOptions{DebugInfo: debug})
 	if err != nil {
 		fmt.Fprintf(stderr, "py2mrb: %v\n", err)
 		return 1

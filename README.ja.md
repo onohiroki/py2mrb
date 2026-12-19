@@ -230,13 +230,28 @@ if err := py2mrb.Check("macro.py", source); err != nil {
     // ファイル・行・列付きの構文エラー
 }
 
-irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
-binary, err := bytecode.DumpBinary(irep)
+binary, err := py2mrb.CompileBytes(ctx, source, py2mrb.Options{
+    FilePath: "macro.py",
+    Runtime:  pylib, // 省略可: 埋め込むランタイムのバイトコード
+})
 
 // 実行時に PyHostBridge へ登録される import 可能なモジュール
-module, err := py2mrb.CompileModule(ctx, "rayweave", moduleSource, py2mrb.Options{FilePath: "rayweave.py"})
-moduleBinary, err := bytecode.DumpBinary(module)
+moduleBinary, err := py2mrb.CompileModuleBytes(ctx, "rayweave", moduleSource, py2mrb.Options{
+    FilePath: "rayweave.py",
+})
 ```
+
+`CompileBytes` と `CompileModuleBytes` は RITE ヘッダのコンパイラ名に `PY2M`
+を書き込み、言語とランタイム要求を記述した汎用 `META` セクションを追加します
+（`language=python`, `requires=pylib`, ランタイム埋め込み時は `embedded=pylib`,
+`-m` モジュールでは `module=NAME`）。ホストは実行前に
+`py2mrb.ReadMetadata(data)` でこれらの値を確認できます。詳細は
+[埋め込みとホストモジュール](docs/embedding.md#bytecode-metadata)（英語）を
+参照してください。
+
+`Compile` と `CompileModule` は従来どおり `*bytecode.Irep` を返します。
+ヘッダと `META` セクションを付けてシリアライズする場合は
+`py2mrb.DumpBinary` を使ってください。
 
 ビルド時に `.mrb` を生成して `//go:embed` で埋め込み、実行時は `go-mrbvm`
 だけを使う構成を想定しています。

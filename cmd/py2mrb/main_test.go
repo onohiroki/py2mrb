@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/onohiroki/go-mrbc/bytecode"
 	"github.com/onohiroki/py2mrb"
 )
 
@@ -74,6 +75,52 @@ func TestCompileWritesMrb(t *testing.T) {
 	if len(data) < 4 || string(data[:4]) != "RITE" {
 		t.Fatalf("output does not look like RITE: %q", data[:min(8, len(data))])
 	}
+	if got := string(data[12:16]); got != py2mrb.CompilerName {
+		t.Errorf("compiler name = %q, want %q", got, py2mrb.CompilerName)
+	}
+	meta, found, err := py2mrb.ReadMetadata(data)
+	if err != nil || !found {
+		t.Fatalf("ReadMetadata = found:%v err:%v, want found", found, err)
+	}
+	if !meta.RequiresRuntime(py2mrb.RuntimePylib) || meta.EmbedsRuntime(py2mrb.RuntimePylib) {
+		t.Errorf("metadata = %+v, want external pylib requirement", meta)
+	}
+}
+
+func TestCompileEmbedsRuntimeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hello.py")
+	if err := os.WriteFile(path, []byte("print(\"hello\")\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, err := bytecode.EncodeInstruction(nil, bytecode.OpSTOP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeBytes, err := bytecode.DumpBinary(&bytecode.Irep{Nlocals: 1, Nregs: 1, Code: code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimePath := filepath.Join(dir, "pylib.mrb")
+	if err := os.WriteFile(runtimePath, runtimeBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "hello.mrb")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-runtime", runtimePath, "-o", out, path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, found, err := py2mrb.ReadMetadata(data)
+	if err != nil || !found {
+		t.Fatalf("ReadMetadata = found:%v err:%v, want found", found, err)
+	}
+	if !meta.RequiresRuntime(py2mrb.RuntimePylib) || !meta.EmbedsRuntime(py2mrb.RuntimePylib) {
+		t.Errorf("metadata = %+v, want embedded pylib requirement", meta)
+	}
 }
 
 func min(a, b int) int {
@@ -110,6 +157,19 @@ func TestCompilePrecompiledModule(t *testing.T) {
 	}
 	if len(data) < 4 || string(data[:4]) != "RITE" {
 		t.Fatalf("output does not look like RITE: %q", data[:min(8, len(data))])
+	}
+	if got := string(data[12:16]); got != py2mrb.CompilerName {
+		t.Errorf("compiler name = %q, want %q", got, py2mrb.CompilerName)
+	}
+	meta, found, err := py2mrb.ReadMetadata(data)
+	if err != nil || !found {
+		t.Fatalf("ReadMetadata = found:%v err:%v, want found", found, err)
+	}
+	if meta.Module != "demo" {
+		t.Errorf("module = %q, want demo", meta.Module)
+	}
+	if !meta.RequiresRuntime(py2mrb.RuntimePylib) || meta.EmbedsRuntime(py2mrb.RuntimePylib) {
+		t.Errorf("metadata = %+v, want external pylib requirement", meta)
 	}
 }
 

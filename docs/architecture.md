@@ -35,7 +35,7 @@ codegen
 bytecode.Irep  (github.com/onohiroki/go-mrbc/bytecode)
     |
     v
-bytecode.DumpBinary
+py2mrb.DumpBinary  (PY2M header, META section, then bytecode dumper)
     |
     v
 RITE 04.00 (.mrb)
@@ -449,6 +449,16 @@ compile time. The generated accessors read and write the module's prefixed
 Ruby globals directly, so module attributes and internal `global` variables
 stay in sync without runtime `eval`.
 
+`py2mrb.DumpBinary` (used by the CLI and by `CompileBytes` /
+`CompileModuleBytes`) stamps the RITE header compiler name with `PY2M` and
+inserts an optional `META` section after `IREP`/`DBG`/`LVAR` and before `END`.
+Its `key=value` payload records `language=python`, `compiler=py2mrb`,
+`compiler_version`, `requires=pylib`, `embedded=pylib` when `Options.Runtime`
+was supplied, and `module=NAME` for precompiled modules. The section is
+generic container metadata rather than Python-specific bytecode semantics, so
+hosts can inspect it with `py2mrb.ReadMetadata` before decoding or executing
+any irep. See [embedding.md](embedding.md#bytecode-metadata).
+
 Imports are resolved at compile time:
 
 - `import helper` records `helper` as an alias; `helper.greet()` is lowered to
@@ -515,8 +525,7 @@ v0.1 goal.
 Compilation is ahead of time:
 
 ```go
-irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
-binary, err := bytecode.DumpBinary(irep)
+binary, err := py2mrb.CompileBytes(ctx, source, py2mrb.Options{FilePath: "macro.py"})
 ```
 
 Embed the resulting `.mrb` with `//go:embed` and execute it with `go-mrbvm`.
