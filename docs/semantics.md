@@ -46,6 +46,14 @@ at compile time.
 - The entry module's top-level statements run after imported modules. The
   value of the last statement is discarded; the process exit status is 0
   unless an uncaught exception or `sys.exit(n)` occurs.
+- A program can also be compiled as an importable **precompiled module**
+  (`CompileModule`, `py2mrb -m NAME`). Its top-level statements run when the
+  host executes its `.mrb`; they initialize the module globals, set
+  `__name__` to `NAME`, and then register a live module under `NAME` with
+  `PyHostBridge` so another, separately compiled program can resolve
+  `import NAME` at run time. Module globals are initialized to `Py::UNDEFINED`,
+  so an unassigned or deleted global is absent from the module namespace and
+  raises `NameError` if read from module code.
 - Standard modules are runtime objects (`Py::Math`, `Py::Sys`, `Py::GC`,
   `Py::IO`, ...). Unknown modules are imported at run time and raise
   `ImportError`.
@@ -509,7 +517,13 @@ executed.
   with a located error.
 - Unknown modules compile to `Py.import_module` / `Py.import_from` and raise
   `ImportError` at run time, so feature checks such as
-  `try: import unicodedata` can work.
+  `try: import unicodedata` can work. This is also the path used for host
+  modules and precompiled Python modules registered in `PyHostBridge`.
+- A precompiled module exposes its module-level names, functions, classes, and
+  `__name__` as attributes; each attribute read, assignment, and `del` stays
+  synchronized with the module's prefixed globals through generated
+  getter/setter/deleter accessors. Functions, classes, and methods exported by
+  a precompiled module accept keyword arguments across the module boundary.
 - Relative `from .module import name` and `from . import submodule` are
   resolved against the importing module's package. `__import__`,
   `importlib`, string-computed imports, and `from ... import *` remain
@@ -561,7 +575,7 @@ compiler/runtime contract and are stable once a milestone lands.
 | iteration | `iter`, `next`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
 | calls | `call`, `callv`, `bind`, `construct`, `super_send` |
 | attributes | `getattr`, `setattr`, `hasattr`, `delattr` |
-| modules | `module`, `module_get`, `module_set` |
+| modules | `module`, `module_get`, `module_set`; `PyHostBridge.register`, `register_module`, `set_allowed_modules` |
 | exceptions | `raise`, `reraise` |
 | output | `print` |
 

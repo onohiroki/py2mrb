@@ -67,6 +67,21 @@ type Compiler struct {
 
 // Compile compiles a parsed Python module into a top-level irep.
 func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts Options) (*bytecode.Irep, error) {
+	return compileProgram(ctx, mod, file, src, opts, "")
+}
+
+// CompileModule compiles a parsed Python module into a top-level irep that
+// executes as the importable precompiled module name. When it runs, it
+// registers itself with PyHostBridge so separately compiled programs can
+// import it at run time.
+func CompileModule(ctx context.Context, mod *ast.Module, name, file string, src []byte, opts Options) (*bytecode.Irep, error) {
+	if !ValidModuleName(name) {
+		return nil, fmt.Errorf("compiler: invalid module name %q", name)
+	}
+	return compileProgram(ctx, mod, file, src, opts, name)
+}
+
+func compileProgram(ctx context.Context, mod *ast.Module, file string, src []byte, opts Options, moduleName string) (*bytecode.Irep, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -74,7 +89,14 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 		return nil, fmt.Errorf("compiler: nil module")
 	}
 	c := &Compiler{file: file, src: src, opts: opts, modules: make(map[string]*programInfo)}
-	c.info = collectProgramInfo(mod, "__main__", "")
+	if moduleName != "" {
+		c.info = collectProgramInfo(mod, moduleName, modulePrefix(moduleName))
+		for _, name := range collectModuleGlobalNames(mod) {
+			c.info.globals[name] = true
+		}
+	} else {
+		c.info = collectProgramInfo(mod, "__main__", "")
+	}
 	if err := c.loadProject(mod); err != nil {
 		return nil, err
 	}
@@ -117,19 +139,23 @@ func Compile(ctx context.Context, mod *ast.Module, file string, src []byte, opts
 
 	top.info = c.info
 	top.aliases = make(map[string]string)
-	nameReg := top.alloc(1)
-	c.compileStringLiteral(top, nameReg, "__main__")
-	top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(top.globalName("__name__")))
-	programName := file
-	if programName == "" {
-		programName = "<string>"
-	}
-	fileNameReg := top.alloc(1)
-	c.compileStringLiteral(top, fileNameReg, programName)
-	discard := top.alloc(1)
-	c.emitPyCall(top, "set_program_name", []int{fileNameReg}, discard)
-	for _, stmt := range mod.Body {
-		c.compileStmt(top, stmt)
+	if moduleName != "" {
+		c.compileModuleTop(top, mod, moduleName)
+	} else {
+		nameReg := top.alloc(1)
+		c.compileStringLiteral(top, nameReg, "__main__")
+		top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(top.globalName("__name__")))
+		programName := file
+		if programName == "" {
+			programName = "<string>"
+		}
+		fileNameReg := top.alloc(1)
+		c.compileStringLiteral(top, fileNameReg, programName)
+		discard := top.alloc(1)
+		c.emitPyCall(top, "set_program_name", []int{fileNameReg}, discard)
+		for _, stmt := range mod.Body {
+			c.compileStmt(top, stmt)
+		}
 	}
 	if c.err != nil {
 		return nil, c.err

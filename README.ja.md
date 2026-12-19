@@ -20,7 +20,8 @@
 > コーパステスト、CPython パースゲート、MicroPython テストのベースラインを
 > 備えています。ジェネレータ、基本的な `match`、プロジェクト内 import、
 > バイナリデータ（`bytes`/`bytearray`/`memoryview`）、キーワード引数、
-> デコレータ、相対 import、ホストモジュールブリッジは実装済みです。
+> デコレータ、相対 import、ホストモジュールブリッジ、プリコンパイル
+> Python モジュール（`-m NAME`）は実装済みです。
 > 多重継承の完全な MRO、複素数、async、標準ライブラリ全体はまだ対象外です。
 
 ## 目的
@@ -207,12 +208,20 @@ mruby hello.mrb
 py2mrb [switches] program.py
 
   -o FILE        バイトコードの出力先（既定: program.mrb、- で標準出力）
+  -m NAME        import 可能なプリコンパイルモジュールとしてコンパイル
+  -I DIR         プロジェクトモジュール検索パスに DIR を追加（複数指定可）
   -c             構文チェックのみ
   -g             デバッグ情報（ソース行）を出力
+  -runtime FILE  ランタイムのバイトコード（既定: runtime/pylib/pylib.mrb）
+  -no-runtime    ランタイムを埋め込まない（実行時に pylib.mrb が必要）
   -v, --version  バージョン情報を表示
 ```
 
-`-oFILE`、`-I`、AST/IR/命令列のダンプは今後対応します。
+`-oFILE` は `-o FILE` の別名として使えます。AST/IR/命令列のダンプは今後対応します。
+プリコンパイルモジュールは `-m NAME` でコンパイルし、import するプログラムより
+先に同じ VM でロードします。詳細は
+[組み込みとホストモジュール](docs/embedding.md#precompiled-python-modules)（英語）
+を参照してください。
 
 ## Go API
 
@@ -223,6 +232,10 @@ if err := py2mrb.Check("macro.py", source); err != nil {
 
 irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
 binary, err := bytecode.DumpBinary(irep)
+
+// 実行時に PyHostBridge へ登録される import 可能なモジュール
+module, err := py2mrb.CompileModule(ctx, "rayweave", moduleSource, py2mrb.Options{FilePath: "rayweave.py"})
+moduleBinary, err := bytecode.DumpBinary(module)
 ```
 
 ビルド時に `.mrb` を生成して `//go:embed` で埋め込み、実行時は `go-mrbvm`

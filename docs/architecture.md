@@ -437,6 +437,18 @@ disk at compile time and **flattened** into the same irep in dependency order:
 - module top-level statements execute before the entry body, in dependency
   order.
 
+`CompileModule` (`py2mrb -m NAME`) compiles one source as an importable
+**precompiled module** instead of an entry program. It uses the same prefixing
+scheme, initializes the module globals to `Py::UNDEFINED`, runs the module body
+with `__name__` set to `NAME`, and appends generated getter/setter/deleter
+accessors plus a `PyHostBridge.register_module(NAME, ...)` call. Executing the
+module `.mrb` therefore makes a live host module available to later,
+separately compiled `.mrb` files in the same VM; their unknown `import NAME`
+statements resolve through `Py.import_module` without the module source at
+compile time. The generated accessors read and write the module's prefixed
+Ruby globals directly, so module attributes and internal `global` variables
+stay in sync without runtime `eval`.
+
 Imports are resolved at compile time:
 
 - `import helper` records `helper` as an alias; `helper.greet()` is lowered to

@@ -16,3 +16,7 @@ mruby -r host.rb /tmp/app.mrb
 
 A Go embedding performs the same registration from its VM setup hook and can
 read `PyHostBridge` through the VM's constant/method API.
+
+For precompiled Python modules loaded into the same VM, see
+`examples/precompiled-module/` and the "Precompiled Python modules" section of
+`docs/embedding.md`.

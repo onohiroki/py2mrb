@@ -92,3 +92,64 @@ func TestNoArgs(t *testing.T) {
 		t.Errorf("stderr = %q, want usage", stderr.String())
 	}
 }
+
+func TestCompilePrecompiledModule(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.py")
+	if err := os.WriteFile(path, []byte("VALUE = 1\ndef get():\n    return VALUE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "demo.mrb")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-m", "demo", "-no-runtime", "-o", out, path}, &stdout, &stderr); code != 0 {
+		t.Fatalf("exit = %d, want 0 (stderr %q)", code, stderr.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 4 || string(data[:4]) != "RITE" {
+		t.Fatalf("output does not look like RITE: %q", data[:min(8, len(data))])
+	}
+}
+
+func TestCompileModuleInvalidName(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.py")
+	if err := os.WriteFile(path, []byte("x = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-m", "9bad", "-no-runtime", "-o", filepath.Join(dir, "bad.mrb"), path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "invalid module name") {
+		t.Errorf("stderr = %q, want invalid module name", stderr.String())
+	}
+}
+
+func TestModulePathFlag(t *testing.T) {
+	helperDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(helperDir, "helper.py"), []byte("VALUE = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mainDir := t.TempDir()
+	path := filepath.Join(mainDir, "main.py")
+	if err := os.WriteFile(path, []byte("from helper import missing\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(mainDir, "main.mrb")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-I", helperDir, "-no-runtime", "-o", out, path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("exit = %d, want 1 (stderr %q)", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "has no attribute") {
+		t.Errorf("stderr = %q, want missing attribute diagnostic", stderr.String())
+	}
+	// Attached -IDIR form is accepted too.
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"-I" + helperDir, "-no-runtime", "-o", out, path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("attached -I exit = %d, want 1", code)
+	}
+}

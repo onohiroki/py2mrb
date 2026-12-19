@@ -47,3 +47,16 @@ func TestCompileClass(t *testing.T) {
 		t.Fatalf("Compile: %v", err)
 	}
 }
+
+func TestValidModuleName(t *testing.T) {
+	for _, name := range []string{"demo", "pkg.mod", "_private.mod_2"} {
+		if !ValidModuleName(name) {
+			t.Errorf("ValidModuleName(%q) = false, want true", name)
+		}
+	}
+	for _, name := range []string{"", "9demo", "demo.", ".demo", "demo..mod", "demo-mod", "démo"} {
+		if ValidModuleName(name) {
+			t.Errorf("ValidModuleName(%q) = true, want false", name)
+		}
+	}
+}

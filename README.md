@@ -180,7 +180,7 @@ The current compiler implements:
 | Pattern matching | `match`/`case` literals, singletons, captures, sequence/mapping patterns, keyword class patterns, `|`, guards |
 | Generators | generator functions with `yield`/`yield from`; generator expressions are eager iterators |
 | Iteration | `for` over sequences, `range`, `enumerate`, `zip`, `map`, `filter`, `reversed` |
-| Modules | project modules and relative imports, `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `re`, `traceback`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
+| Modules | project modules and relative imports, precompiled host modules (`py2mrb -m NAME`), `math`, `sys`, `os`, `string`, `random`, `bisect`, `struct`, `json`, `itertools`, `functools`, `enum`, `datetime`, `re`, `traceback`, `unittest`, `test.support`, host modules, and runtime shims (`gc`, `io`, `array`, `collections`, `time`, `errno`, `ubinascii`, ...) |
 | Builtins | the subset listed in [docs/semantics.md](docs/semantics.md) |
 
 Deferred: match rest/positional-class patterns, multiple-inheritance MRO
@@ -231,13 +231,22 @@ build.
 py2mrb [switches] program.py
 
   -o FILE        write bytecode to FILE (default: program.mrb, - for stdout)
+  -m NAME        compile as an importable precompiled module
+  -I DIR         add DIR to the project module search path (repeatable)
   -c             check syntax only
   -g             emit debug information (source lines)
+  -runtime FILE  embed runtime bytecode (default: runtime/pylib/pylib.mrb)
+  -no-runtime    do not embed the runtime (requires pylib.mrb at run time)
   -v, --version  print version information
 ```
 
-`-oFILE`, `-I`, and the AST/IR/assembly dump switches are planned. The
-implemented switches follow `mrbc` conventions where they apply.
+`-oFILE` is accepted as an alias for `-o FILE`. The AST/IR/assembly dump
+switches are planned. The implemented switches follow `mrbc` conventions where
+they apply.
+
+A precompiled module is compiled with `-m NAME` and loaded into the same VM
+before the program that imports it; see
+[Embedding and host modules](docs/embedding.md#precompiled-python-modules).
 
 ## Go API
 
@@ -255,6 +264,10 @@ if err := py2mrb.Check("macro.py", source); err != nil {
 
 irep, err := py2mrb.Compile(ctx, source, py2mrb.Options{FilePath: "macro.py"})
 binary, err := bytecode.DumpBinary(irep)
+
+// Compile an importable module that registers itself in PyHostBridge on run.
+module, err := py2mrb.CompileModule(ctx, "rayweave", moduleSource, py2mrb.Options{FilePath: "rayweave.py"})
+moduleBinary, err := bytecode.DumpBinary(module)
 ```
 
 For an embedded macro, compile at build time, commit the `.mrb`, and embed it:

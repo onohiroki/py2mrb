@@ -2847,6 +2847,13 @@ module Py
         raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
       end
     end
+    if mod.is_a?(PyHostBridge::HostModule)
+      begin
+        return mod.lookup(attr)
+      rescue Py::AttributeError
+        raise Py::ImportError, "cannot import name '" + attr + "' from '" + module_name + "'"
+      end
+    end
     if mod.respond_to?(attr)
       return getmethod(mod, attr)
     end
@@ -6160,6 +6167,9 @@ module Py
     if object.is_a?(Py::Slice) && (name == "start" || name == "stop" || name == "step")
       raise Py::AttributeError, "readonly attribute"
     end
+    if object.is_a?(PyHostBridge::HostModule)
+      return object.set_attr(name, value)
+    end
     if object.is_a?(Class) &&
        (object.equal?(Integer) || object.equal?(Float) || object.equal?(String) ||
         object.equal?(Array) || object.equal?(Py::Dict) || object.equal?(Py::Tuple) ||
@@ -6227,6 +6237,10 @@ module Py
     end
     if object.is_a?(Py::SuperObject)
       raise Py::AttributeError, "readonly attribute"
+    end
+    if object.is_a?(PyHostBridge::HostModule)
+      object.delete_attr(name)
+      return nil
     end
     variable = ("@" + name).to_sym
     deleted = ("@__py_deleted_" + name).to_sym
@@ -6490,6 +6504,31 @@ module Py
       attr = object.py_getattr(name)
       return PyCall.call(attr, args, kwargs)
     end
+    if object.is_a?(PyHostBridge::HostModule)
+      attribute = object.lookup(name)
+      return PyCall.call(attribute, args, kwargs)
+    end
+    valid = false
+    if name.is_a?(String) && name.length > 0
+      code = name[0].ord
+      valid = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 95
+      index = 1
+      while valid && index < name.length
+        code = name[index].ord
+        valid = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) || code == 95
+        index += 1
+      end
+    end
+    if !object.is_a?(Module) && valid
+      variable = ("@" + name).to_sym
+      if object.instance_variable_defined?(variable)
+        value = object.instance_variable_get(variable)
+        if value.is_a?(Proc) || value.is_a?(Method) || value.is_a?(Class)
+          return PyCall.call(value, args, kwargs)
+        end
+      end
+    end
     if object.is_a?(Array) && name == "sort"
       kwargs.keys.each do |key|
         unless key == "key" || key == "reverse"
@@ -6624,6 +6663,30 @@ module Py
        object.is_a?(Py::Bytes) || object.is_a?(Py::MemoryView) ||
        object.is_a?(Py::Deque) || object.is_a?(Py::Range)
       raise Py::TypeError, "unexpected keyword argument"
+    end
+    if !object.is_a?(Module) && custom_method?(object, name)
+      return object.send(name, *(args + [PyCall::Kwargs.new(kwargs)]))
+    end
+    if object.respond_to?("__getattr__")
+      attribute = object.send("__getattr__", name)
+      return PyCall.call(attribute, args, kwargs)
+    end
+    if object.is_a?(Class) &&
+       (object.instance_methods.include?(name.to_sym) || object.private_instance_methods.include?(name.to_sym))
+      if args.length > 0
+        receiver = args[0]
+        rest = args[1, args.length - 1]
+        return object.instance_method(name).bind(receiver).call(*(rest + [PyCall::Kwargs.new(kwargs)]))
+      end
+    end
+    if object.respond_to?(name)
+      if object.is_a?(Class)
+        return object.method(name).call(*(args + [PyCall::Kwargs.new(kwargs)]))
+      end
+      return object.send(name, *(args + [PyCall::Kwargs.new(kwargs)]))
+    end
+    if !object.is_a?(Module) && object.class.respond_to?(name)
+      return object.class.method(name).call(*(args + [PyCall::Kwargs.new(kwargs)]))
     end
     object.send(name, *args)
   end
@@ -10521,16 +10584,91 @@ end
 
 module PyHostBridge
   class HostModule
-    def initialize(name, values)
+    def initialize(name, values = nil, getter = nil, setter = nil, deleter = nil, keys = nil)
       @name = name
       @values = values
+      @getter = getter
+      @setter = setter
+      @deleter = deleter
+      @keys = keys
+      @extra = nil
     end
 
+    attr_reader :name
+
+    # Dynamic modules read through their getter and keep attributes that the
+    # backing provider does not know about in an overflow dict, like a Python
+    # module __dict__. A provider reports a missing attribute by raising
+    # Py::AttributeError (or returning Py::UNDEFINED); generated Python module
+    # accessors also surface a deleted/unbound global as Py::NameError.
     def lookup(name)
-      if @values.key?(name)
-        return @values[name]
+      if @values
+        return @values[name] if @values.key?(name)
+      elsif @getter
+        begin
+          value = @getter.call(name)
+          return value unless value.equal?(Py::UNDEFINED)
+        rescue Py::AttributeError, Py::NameError
+        end
+        if @extra && @extra.key?(name)
+          return @extra[name]
+        end
+      end
+      return @name if name == "__name__"
+      raise Py::AttributeError, "module '" + @name + "' has no attribute '" + name.to_s + "'"
+    end
+
+    def set_attr(name, value)
+      if @values
+        @values[name] = value
+        return value
+      end
+      if @setter
+        begin
+          @setter.call(name, value)
+          @extra.delete(name) if @extra
+          return value
+        rescue Py::AttributeError, Py::NameError
+        end
+      end
+      @extra ||= Py::Dict.new
+      @extra[name] = value
+      value
+    end
+
+    def delete_attr(name)
+      if @values
+        if @values.key?(name)
+          @values.delete(name)
+          return nil
+        end
+        raise Py::AttributeError, "module '" + @name + "' has no attribute '" + name.to_s + "'"
+      end
+      if @deleter
+        begin
+          @deleter.call(name)
+          @extra.delete(name) if @extra
+          return nil
+        rescue Py::AttributeError, Py::NameError
+        end
+      end
+      if @extra && @extra.key?(name)
+        @extra.delete(name)
+        return nil
       end
       raise Py::AttributeError, "module '" + @name + "' has no attribute '" + name.to_s + "'"
+    end
+
+    def keys
+      if @values
+        @values.keys
+      elsif @keys
+        Py.list(@keys)
+      elsif @extra
+        @extra.keys
+      else
+        []
+      end
     end
 
     def __getattr__(name)
@@ -10538,11 +10676,15 @@ module PyHostBridge
     end
 
     def __setattr__(name, value)
-      @values[name] = value
+      set_attr(name, value)
+    end
+
+    def __delattr__(name)
+      delete_attr(name)
     end
 
     def __dir__
-      @values.keys
+      keys
     end
 
     def __repr__
@@ -10550,6 +10692,10 @@ module PyHostBridge
     end
 
     def inspect
+      __repr__
+    end
+
+    def to_s
       __repr__
     end
   end
@@ -10616,6 +10762,18 @@ module PyHostBridge
       raise Py::TypeError, "host module must be a mapping"
     end
     modules[name] = HostModule.new(name, dict)
+    nil
+  end
+
+  # Register a module backed by callbacks instead of a fixed mapping. This is
+  # the hook used by precompiled Python modules, whose globals stay live after
+  # registration. getter(name) returns a Python value or raises
+  # Py::AttributeError; setter(name, value) and deleter(name) are optional.
+  def self.register_module(name, getter, setter = nil, deleter = nil, keys = nil)
+    unless getter.respond_to?(:call)
+      raise Py::TypeError, "module getter must be callable"
+    end
+    modules[name] = HostModule.new(name, nil, getter, setter, deleter, keys)
     nil
   end
 
@@ -11114,7 +11272,7 @@ module PyCall
       if receiver.equal?(Py)
         return Py.call_builtin(name, args, kwargs)
       end
-      if receiver.is_a?(Module)
+      if receiver.is_a?(Module) && !receiver.is_a?(Class)
         if receiver.equal?(Py::Math) && name == "isclose"
           rel = kwargs.key?("rel_tol") ? kwargs["rel_tol"] : 1e-09
           abs = kwargs.key?("abs_tol") ? kwargs["abs_tol"] : 0.0

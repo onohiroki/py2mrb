@@ -78,6 +78,29 @@ func Compile(ctx context.Context, src []byte, opts Options) (*bytecode.Irep, err
 	})
 }
 
+// CompileModule parses src and lowers it to an mruby irep for the importable
+// precompiled module name. Executing the returned irep runs the module body
+// once and registers the module with the embedded PyHostBridge runtime, so a
+// separately compiled program can import name without the module's Python
+// source at compile time or run time.
+func CompileModule(ctx context.Context, name string, src []byte, opts Options) (*bytecode.Irep, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !compiler.ValidModuleName(name) {
+		return nil, fmt.Errorf("py2mrb: invalid module name %q", name)
+	}
+	mod, err := frontend.Parse(opts.FilePath, src)
+	if err != nil {
+		return nil, err
+	}
+	return compiler.CompileModule(ctx, mod, name, opts.FilePath, src, compiler.Options{
+		DebugInfo:  opts.DebugInfo,
+		LoadModule: projectLoader(opts),
+		Runtime:    opts.Runtime,
+	})
+}
+
 func projectLoader(opts Options) compiler.LoadModule {
 	dirs := make([]string, 0, len(opts.ModulePaths)+1)
 	if opts.FilePath != "" {
