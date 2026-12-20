@@ -139,6 +139,15 @@ func (c *Compiler) compileConstant(s *scope, e *ast.Constant, dst int) {
 	case float64:
 		index := s.irep.PoolIndex(bytecode.FloatEntry(v))
 		s.emit(bytecode.OpLOADL, uint32(dst), uint32(index))
+	case complex128:
+		r := s.alloc(3)
+		s.emit(bytecode.OpGETCONST, uint32(r), s.sym("BuiltinExtras"))
+		ridx := s.irep.PoolIndex(bytecode.FloatEntry(real(v)))
+		s.emit(bytecode.OpLOADL, uint32(r+1), uint32(ridx))
+		iidx := s.irep.PoolIndex(bytecode.FloatEntry(imag(v)))
+		s.emit(bytecode.OpLOADL, uint32(r+2), uint32(iidx))
+		s.emit(bytecode.OpSEND, uint32(r), s.sym("complex_literal"), 2)
+		s.emitMove(dst, r)
 	case string:
 		c.compileStringLiteral(s, dst, v)
 	case []byte:
@@ -246,6 +255,8 @@ func builtinMethod(name string) string {
 		return "builtin_vars"
 	case "__import__":
 		return "builtin___import__"
+	case "complex":
+		return "builtin_complex"
 	default:
 		return name
 	}
@@ -358,7 +369,7 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 	base = s.alloc(2)
 	if name == "super" {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
-	} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" {
+	} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" || name == "complex" {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 	} else {
 		c.loadPyModule(s, base)
@@ -732,7 +743,7 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			base := s.alloc(1 + len(args))
 			if name == "super" {
 				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
-			} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" {
+			} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" || name == "complex" {
 				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 			} else {
 				c.loadPyModule(s, base)

@@ -2945,7 +2945,9 @@ module Py
 
   def self.truthy(value)
     return false if value.nil? || value.equal?(false)
-    if value.is_a?(Integer) || value.is_a?(Float)
+    if value.is_a?(PyComplex)
+      !(value.real == 0.0 && value.imag == 0.0)
+    elsif value.is_a?(Integer) || value.is_a?(Float)
       (value <=> 0) != 0
     elsif value.is_a?(String)
       char_length(value) > 0
@@ -3074,6 +3076,9 @@ module Py
   end
 
   def self.add_impl(a, b)
+    if a.is_a?(PyComplex) || b.is_a?(PyComplex)
+      return PyComplexOps.add(a, b)
+    end
     if a.is_a?(Py::Bytes) || b.is_a?(Py::Bytes)
       if a.is_a?(Py::Bytes) && b.is_a?(Py::ArrayModule::ArrayType)
         joined = String.new(a) + b.tobytes
@@ -3595,6 +3600,9 @@ module Py
   end
 
   def self.abs(a)
+    if a.is_a?(PyComplex)
+      return Math.sqrt(a.real * a.real + a.imag * a.imag)
+    end
     if custom_method?(a, "__abs__")
       return a.send("__abs__")
     end
@@ -5397,6 +5405,8 @@ module Py
       value
     elsif value.is_a?(Float)
       float_str(value)
+    elsif value.is_a?(PyComplex)
+      PyComplex.format(value)
     elsif value.is_a?(Array)
       list_repr(value)
     elsif value.is_a?(Method) || value.is_a?(Proc)
@@ -5912,6 +5922,9 @@ module Py
     end
     if name == "__import__"
       return ::BuiltinExtras.do_import(args, kwargs)
+    end
+    if name == "complex"
+      return ::BuiltinExtras.builtin_complex(*args)
     end
     if name == "dict"
       result = args.empty? ? Py.dict : Py.dict(args[0])
@@ -15202,5 +15215,253 @@ module BuiltinExtras
       return Py.import_module(top)
     end
     mod
+  end
+end
+
+class PyComplex
+  attr_reader :real, :imag
+
+  def initialize(real = 0.0, imag = 0.0)
+    @real = real.is_a?(PyComplex) ? real.real : real.to_f
+    @imag = imag.is_a?(PyComplex) ? 0.0 : imag.to_f
+  end
+
+  def conjugate
+    PyComplex.new(@real, -@imag)
+  end
+
+  def __complex__
+    self
+  end
+
+  def __bool__
+    !(@real == 0.0 && @imag == 0.0)
+  end
+
+  def ==(other)
+    if other.is_a?(PyComplex)
+      @real == other.real && @imag == other.imag
+    elsif other.is_a?(Integer) || other.is_a?(Float)
+      @imag == 0.0 && @real == other
+    else
+      false
+    end
+  end
+
+  def !=(other)
+    !(self == other)
+  end
+
+  def to_s
+    PyComplex.format(self)
+  end
+
+  def inspect
+    to_s
+  end
+
+  def _real
+    @real
+  end
+
+  def _imag
+    @imag
+  end
+end
+
+module BuiltinExtras
+  class << self
+    # (existing methods are defined above; reopen to add)
+  end
+end
+
+
+module PyComplexOps
+  def self.to_c(v)
+    return v if v.is_a?(PyComplex)
+    if v.is_a?(Integer) || v.is_a?(Float)
+      return PyComplex.new(v.to_f, 0.0)
+    end
+    nil
+  end
+
+  def self.add(a, b)
+    a = to_c(a); b = to_c(b)
+    raise Py::TypeError, "unsupported operand" if a.nil? || b.nil?
+    PyComplex.new(a.real + b.real, a.imag + b.imag)
+  end
+
+  def self.sub(a, b)
+    a = to_c(a); b = to_c(b)
+    raise Py::TypeError, "unsupported operand" if a.nil? || b.nil?
+    PyComplex.new(a.real - b.real, a.imag - b.imag)
+  end
+
+  def self.mul(a, b)
+    a = to_c(a); b = to_c(b)
+    raise Py::TypeError, "unsupported operand" if a.nil? || b.nil?
+    PyComplex.new(a.real * b.real - a.imag * b.imag, a.real * b.imag + a.imag * b.real)
+  end
+
+  def self.truediv(a, b)
+    a = to_c(a); b = to_c(b)
+    raise Py::TypeError, "unsupported operand" if a.nil? || b.nil?
+    denom = b.real * b.real + b.imag * b.imag
+    raise Py::ZeroDivisionError, "complex division by zero" if denom == 0.0
+    PyComplex.new((a.real * b.real + a.imag * b.imag) / denom,
+                  (a.imag * b.real - a.real * b.imag) / denom)
+  end
+
+  def self.eq(a, b)
+    a = to_c(a); b = to_c(b)
+    return false if a.nil? || b.nil?
+    a.real == b.real && a.imag == b.imag
+  end
+
+  def self.pow(a, b)
+    if b.is_a?(PyComplex)
+      # minimal: only support complex ** int/float real exponent common cases
+      if b.imag == 0.0
+        b = b.real
+      else
+        raise Py::TypeError, "complex exponent not supported"
+      end
+    end
+    a = to_c(a)
+    if b.is_a?(Integer)
+      if b == 0
+        return PyComplex.new(1.0, 0.0)
+      end
+      if b < 0
+        return truediv(PyComplex.new(1.0,0.0), pow(a, -b))
+      end
+      result = PyComplex.new(1.0, 0.0)
+      base = a
+      n = b
+      while n > 0
+        result = mul(result, base) if (n % 2) == 1
+        base = mul(base, base)
+        n = n / 2
+      end
+      return result
+    end
+    if b.is_a?(Float)
+      # (r*e^(i*theta))^b
+      r = Math.sqrt(a.real * a.real + a.imag * a.imag)
+      theta = Math.atan2(a.imag, a.real)
+      nr = r ** b
+      PyComplex.new(nr * Math.cos(theta * b), nr * Math.sin(theta * b))
+    else
+      raise Py::TypeError, "unsupported operand"
+    end
+  end
+
+  def self.neg(a)
+    PyComplex.new(-a.real, -a.imag)
+  end
+
+  def self.pos(a)
+    PyComplex.new(a.real, a.imag)
+  end
+end
+module BuiltinExtras
+  def self.complex_literal(real, imag)
+    PyComplex.new(real, imag)
+  end
+
+  def self.builtin_complex(*args)
+    if args.length > 2
+      raise Py::TypeError, "complex() takes at most 2 arguments (" + args.length.to_s + " given)"
+    end
+    if args.length == 0
+      return PyComplex.new(0.0, 0.0)
+    end
+    if args.length == 1
+      v = args[0]
+      if v.is_a?(PyComplex)
+        return PyComplex.new(v.real, v.imag)
+      end
+      if v.is_a?(String) && !v.is_a?(Py::Bytes)
+        return BuiltinExtras.complex_from_string(v)
+      end
+      if v.is_a?(Float) || v.is_a?(Integer)
+        return PyComplex.new(v.to_f, 0.0)
+      end
+      if v.respond_to?(:__complex__)
+        return v.__complex__
+      end
+      if v.respond_to?(:__float__)
+        return PyComplex.new(v.__float__.to_f, 0.0)
+      end
+      return PyComplex.new(v.to_f, 0.0)
+    end
+    real = args[0]
+    imag = args[1]
+    if real.is_a?(String) && !real.is_a?(Py::Bytes)
+      raise Py::TypeError, "complex() can't take second arg if first is a string"
+    end
+    if imag.is_a?(String) && !imag.is_a?(Py::Bytes)
+      raise Py::TypeError, "complex() second arg can't be a string"
+    end
+    r = real.is_a?(PyComplex) ? real.real : real.to_f
+    i = real.is_a?(PyComplex) ? real.imag : 0.0
+    i2 = imag.is_a?(PyComplex) ? imag.imag : imag.to_f
+    r2 = imag.is_a?(PyComplex) ? -imag.real : 0.0
+    PyComplex.new(r + r2, i + i2)
+  end
+
+  def self.complex_from_string(s)
+    t = s.strip
+    raise Py::ValueError, "complex() arg is a malformed string" if t.empty?
+    # very small parser: handle "1+2j", "1j", "2", "(1+2j)"
+    if t.start_with?("(") && t.end_with?(")")
+      t = t[1, t.length - 2].strip
+    end
+    raise Py::ValueError, "complex() arg is a malformed string" if t.empty?
+    # simple cases
+    if t.end_with?("j") || t.end_with?("J")
+      # try split real+imag
+      # find last + or - not at start
+      i = t.length - 2
+      split = -1
+      while i > 0
+        c = t[i]
+        if c == "+" || c == "-"
+          # make sure not part of exponent
+          prev = t[i-1]
+          if prev != "e" && prev != "E"
+            split = i
+            break
+          end
+        end
+        i -= 1
+      end
+      if split > 0
+        real = t[0, split].strip
+        imag = t[split, t.length - split - 1].strip # includes sign, excludes j
+        imag = "1" if imag == "+" || imag == ""
+        imag = "-1" if imag == "-"
+        return PyComplex.new(real.to_f, imag.to_f)
+      else
+        imag = t[0, t.length - 1]
+        imag = "1" if imag == "+" || imag == ""
+        imag = "-1" if imag == "-"
+        return PyComplex.new(0.0, imag.to_f)
+      end
+    else
+      return PyComplex.new(t.to_f, 0.0)
+    end
+  end
+end
+
+class PyComplex
+  def self.format(z)
+    r = z.real
+    i = z.imag
+    if r == 0.0
+      return Py.float_str(i) + "j"
+    end
+    sign = (i >= 0.0 || (i.is_a?(Float) && i.nan?)) ? "+" : ""
+    "(" + Py.float_str(r) + sign + Py.float_str(i) + "j)"
   end
 end
