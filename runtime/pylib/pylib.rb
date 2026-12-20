@@ -337,6 +337,36 @@ module Py
     def inspect
       to_s
     end
+
+    def indices(length)
+      len = PyIndexHelper.index(length)
+      raise Py::ValueError, "length should not be negative" if len < 0
+      step = @step.nil? ? 1 : PyIndexHelper.index(@step)
+      raise Py::ValueError, "slice step cannot be zero" if step == 0
+      if @start.nil?
+        start = step < 0 ? len - 1 : 0
+      else
+        start = PyIndexHelper.index(@start)
+        if start < 0
+          start += len
+          start = (step < 0 ? -1 : 0) if start < 0
+        elsif start >= len
+          start = (step < 0 ? len - 1 : len)
+        end
+      end
+      if @stop.nil?
+        stop = step < 0 ? -1 : len
+      else
+        stop = PyIndexHelper.index(@stop)
+        if stop < 0
+          stop += len
+          stop = (step < 0 ? -1 : 0) if stop < 0
+        elsif stop >= len
+          stop = (step < 0 ? len - 1 : len)
+        end
+      end
+      Py.tuple([start, stop, step])
+    end
   end
 
   class Tuple
@@ -4556,7 +4586,11 @@ module Py
     end
     if value.is_a?(Array) || value.is_a?(Py::Tuple)
       unless index.is_a?(Integer)
-        raise Py::TypeError, "sequence indices must be integers or slices"
+        begin
+          index = PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "list indices must be integers or slices"
+        end
       end
       length = value.length
       real = index
@@ -4571,7 +4605,11 @@ module Py
         return slice_bytes(value, index)
       end
       unless index.is_a?(Integer)
-        raise Py::TypeError, "byte indices must be integers or slices"
+        begin
+          index = PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "byte indices must be integers or slices"
+        end
       end
       position = index
       position += value.size if position < 0
@@ -4580,7 +4618,11 @@ module Py
     end
     if value.is_a?(String)
       unless index.is_a?(Integer)
-        raise Py::TypeError, "string indices must be integers"
+        begin
+          index = PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "string indices must be integers"
+        end
       end
       return char_at(value, index)
     end
@@ -11623,7 +11665,7 @@ module Operator
   def self.contains(a, b); Py.contains(a, b); end
   def self.is_(a, b); Py.is_(a, b); end
   def self.is_not(a, b); Py.is_not(a, b); end
-  def self.index(a); Py.int(a); end
+  def self.index(a); PyIndexHelper.index(a); end
   def self.concat(a, b); Py.add(a, b); end
   def self.itemgetter(*items)
     Proc.new { |value| items.length == 1 ? Py.getitem(value, items[0]) : Py.tuple(items.map { |item| Py.getitem(value, item) }) }
@@ -15333,6 +15375,38 @@ end
 
 
 
+
+module PyIndexHelper
+  def self.index(value)
+    if value.is_a?(Integer)
+      return value
+    end
+    if value.equal?(true)
+      return 1
+    end
+    if value.equal?(false)
+      return 0
+    end
+    if value.is_a?(PyComplex)
+      raise Py::TypeError, "'" + Py.class_name(value.class) + "' object cannot be interpreted as an integer"
+    end
+    if Py.custom_method?(value, "__index__")
+      result = value.__index__
+      if result.is_a?(Integer)
+        return result
+      end
+      if result.equal?(true) || result.equal?(false)
+        return result ? 1 : 0
+      end
+      raise Py::TypeError, "__index__ returned non-int (type " + Py.class_name(result.class) + ")"
+    end
+    if Py.custom_method?(value, "__int__")
+      # operator.index does NOT fall back to __int__ in Python; only __index__
+      # but keep strict
+    end
+    raise Py::TypeError, "'" + Py.class_name(value.class) + "' object cannot be interpreted as an integer"
+  end
+end
 module PyPowHelper
   def self.pow_mod_inv(base, modulus)
     a = base % modulus
