@@ -2798,6 +2798,20 @@ module Py
       ::TracebackModule
     when "re"
       ::ReModule
+    when "contextlib"
+      ::ContextlibModule
+    when "colorsys"
+      ::ColorsysModule
+    when "__future__"
+      ::FutureModule
+    when "textwrap"
+      ::TextwrapModule
+    when "platform"
+      ::PlatformModule
+    when "copy"
+      ::CopyModule
+    when "collections.abc"
+      ::CollectionsAbcModule
     when "builtins"
       Py::Builtins
     when "unittest"
@@ -2813,6 +2827,9 @@ module Py
   end
 
   def self.import_from(module_name, attr)
+    if module_name == "__future__"
+      return true
+    end
     if module_name != "" && !attr.empty?
       begin
         return import_module(module_name + "." + attr)
@@ -5733,7 +5750,7 @@ module Py
       out += " " if index > 0
       out += str(value)
     end
-    print(out + "\n")
+    Sys.stdout.write(out + "\n")
     nil
   end
 
@@ -5748,6 +5765,13 @@ module Py
   end
 
   def self.call_builtin(name, args, kwargs)
+    if name.length > 0 && name[0].ord >= 65 && name[0].ord <= 90 && const_defined?(name)
+      constant = const_get(name)
+      if constant.is_a?(Class)
+        return constant.new(*args) if kwargs.length == 0
+        return PyCall.call(constant, args, kwargs)
+      end
+    end
     if name == "dict"
       result = args.empty? ? Py.dict : Py.dict(args[0])
       kwargs.each { |key| result[key] = kwargs[key] }
@@ -5901,6 +5925,11 @@ module Py
     end
     if object.is_a?(PyHostBridge::HostModule)
       return object.lookup(name)
+    end
+    if name == "__class__"
+      return Py::TypeMeta if object.is_a?(Class)
+      return Module if object.is_a?(Module)
+      return object.class
     end
     if name == "__name__"
       return class_name(object) if object.is_a?(Class)
@@ -8123,6 +8152,9 @@ module Py
       end
       return false
     end
+    if classes.is_a?(Class) && classes.instance_variable_defined?(:@__py_abc__)
+      return CollectionsAbcModule.matches(value, classes)
+    end
     if classes == Py::Tuple
       return value.is_a?(Py::Tuple)
     end
@@ -8238,6 +8270,9 @@ module Py
     unless value.is_a?(Class) && classes.is_a?(Class)
       raise Py::TypeError, "issubclass() arg 1 must be a class"
     end
+    if classes.instance_variable_defined?(:@__py_abc__)
+      return CollectionsAbcModule.issubclass_matches(value, classes)
+    end
     return true if (value <= classes) ? true : false
     if value.instance_variable_defined?(:@__py_mro__)
       mro = value.instance_variable_get(:@__py_mro__)
@@ -8343,7 +8378,7 @@ module Py
 end
 
 module Unittest
-  class SkipTest < StandardError; end
+  class SkipTest < Py::BaseException; end
 
   class SubTest
     def __enter__
@@ -9668,7 +9703,11 @@ class PyGenerator
       raise Py::StopIteration.new(@return_value)
     rescue Py::StopIteration => error
       @closed = true
-      raise Py::RuntimeError, "generator raised StopIteration"
+      raised = Py::RuntimeError.new("generator raised StopIteration")
+      raised.py_cause = error
+      raised.py_context = error
+      raised.py_suppress_context = true
+      raise raised
     rescue FiberError => error
       @closed = true
       raise Py::StopIteration
@@ -9738,7 +9777,11 @@ class PyGenerator
       raise Py::StopIteration.new(signal.value)
     rescue Py::StopIteration => stop
       @closed = true
-      raise Py::RuntimeError, "generator raised StopIteration"
+      raised = Py::RuntimeError.new("generator raised StopIteration")
+      raised.py_cause = stop
+      raised.py_context = stop
+      raised.py_suppress_context = true
+      raise raised
     rescue GeneratorThrownValue => error
       @closed = true
       raise Py::TypeError, "throw() argument must be an exception"
@@ -11279,6 +11322,9 @@ module PyCall
         return Py.call_builtin(name, args, kwargs)
       end
       if receiver.is_a?(Module) && !receiver.is_a?(Class)
+        if receiver.equal?(::TestSupport) && name == "import_fresh_module"
+          return Py.import_module(Py.str(args[0]))
+        end
         if receiver.equal?(Py::Math) && name == "isclose"
           rel = kwargs.key?("rel_tol") ? kwargs["rel_tol"] : 1e-09
           abs = kwargs.key?("abs_tol") ? kwargs["abs_tol"] : 0.0
@@ -12371,6 +12417,449 @@ end
 Py::OrderedDict = PyOrderedDict
 Py::Collections::OrderedDict = PyOrderedDict
 
+class PyContextManager
+  def initialize(generator)
+    @generator = generator
+  end
+
+  def __enter__
+    begin
+      @generator.py_next
+    rescue Py::StopIteration
+      raise Py::RuntimeError, "generator didn't yield"
+    end
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    if exception_type.nil?
+      begin
+        @generator.py_next
+      rescue Py::StopIteration
+        return nil
+      end
+      raise Py::RuntimeError, "generator didn't stop"
+    end
+    begin
+      @generator.py_throw(exception_type, exception)
+    rescue Py::StopIteration
+      return true
+    end
+    raise Py::RuntimeError, "generator didn't stop after throw()"
+  end
+end
+
+class PyClosingManager
+  def initialize(thing)
+    @thing = thing
+  end
+
+  def __enter__
+    @thing
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    Py.call_method(@thing, "close")
+    nil
+  end
+end
+
+class PyNullContext
+  def initialize(enter_result = nil)
+    @enter_result = enter_result
+  end
+
+  def __enter__
+    @enter_result
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    nil
+  end
+end
+
+class PySuppressContext
+  def initialize(exceptions)
+    @exceptions = exceptions
+  end
+
+  def __enter__
+    nil
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    return nil if exception.nil?
+    @exceptions.each do |klass|
+      return true if Py.exception_match(exception, klass)
+    end
+    nil
+  end
+end
+
+class PyExitStack
+  def initialize
+    @managers = []
+    @callbacks = []
+  end
+
+  def __enter__
+    self
+  end
+
+  def enter_context(manager)
+    result = Py.enter(manager)
+    @managers << manager
+    result
+  end
+
+  def push(exit_callback)
+    @callbacks << exit_callback
+    exit_callback
+  end
+
+  def callback(callback, *args)
+    Proc.new do |exception_type, exception, traceback|
+      PyCall.call(callback, args, Py::Dict.new)
+    end
+  end
+
+  def pop_all
+    stack = PyExitStack.new
+    stack.instance_variable_set(:@managers, @managers)
+    stack.instance_variable_set(:@callbacks, @callbacks)
+    @managers = []
+    @callbacks = []
+    stack
+  end
+
+  def close
+    __exit__(nil, nil, nil)
+    nil
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    current = exception
+    error = nil
+    while !@managers.empty?
+      manager = @managers.pop
+      begin
+        suppressed = Py.exit(manager, current)
+        if Py.truthy(suppressed)
+          current = nil
+          exception_type = nil
+        end
+      rescue => raised
+        current = raised
+        exception_type = raised.class
+        error = raised
+      end
+    end
+    while !@callbacks.empty?
+      exit_callback = @callbacks.pop
+      begin
+        suppressed = PyCall.call(exit_callback, [exception_type, current, nil], Py::Dict.new)
+        if Py.truthy(suppressed)
+          current = nil
+          exception_type = nil
+        end
+      rescue => raised
+        current = raised
+        exception_type = raised.class
+        error = raised
+      end
+    end
+    raise error unless error.nil?
+    current.nil? && !exception.nil? ? true : nil
+  end
+end
+
+class PyRedirectStream
+  def initialize(target, name)
+    @target = target
+    @name = name
+  end
+
+  def __enter__
+    if @name == "stdout"
+      @saved = $__py_sys_stdout
+      $__py_sys_stdout = @target
+    else
+      @saved = $__py_sys_stderr
+      $__py_sys_stderr = @target
+    end
+    @target
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    if @name == "stdout"
+      $__py_sys_stdout = @saved
+    else
+      $__py_sys_stderr = @saved
+    end
+    nil
+  end
+end
+
+module ContextlibModule
+  AbstractContextManager = PyContextManager
+  AbstractAsyncContextManager = PyNullContext
+  ExitStack = PyExitStack
+
+  def self.call_decorated(func, args)
+    kwargs = Py::Dict.new
+    positional = args
+    if !positional.empty? && positional[positional.length - 1].is_a?(PyCall::Kwargs)
+      kwargs = positional[positional.length - 1].pairs
+      positional = positional[0, positional.length - 1]
+    end
+    PyCall.call(func, positional, kwargs)
+  end
+
+  def self.contextmanager(func)
+    Proc.new do |*args|
+      generated = call_decorated(func, args)
+      PyContextManager.new(generated)
+    end
+  end
+
+  def self.closing(thing)
+    PyClosingManager.new(thing)
+  end
+
+  def self.nullcontext(enter_result = nil)
+    PyNullContext.new(enter_result)
+  end
+
+  def self.suppress(*exceptions)
+    PySuppressContext.new(exceptions)
+  end
+
+  def self.redirect_stdout(target)
+    PyRedirectStream.new(target, "stdout")
+  end
+
+  def self.redirect_stderr(target)
+    PyRedirectStream.new(target, "stderr")
+  end
+end
+
+module TextwrapModule
+  def self.dedent(text)
+    source = Py.str(text)
+    lines = source.split("\n", -1)
+    cleaned = lines.map do |line|
+      if line.length > 0 && line.strip.empty?
+        ""
+      else
+        line
+      end
+    end
+    margin = nil
+    cleaned.each do |line|
+      next if line.empty?
+      stripped = line.lstrip
+      indent = line[0, line.length - stripped.length]
+      if margin.nil?
+        margin = indent
+      else
+        limit = margin.length < indent.length ? margin.length : indent.length
+        index = 0
+        while index < limit && margin[index] == indent[index]
+          index += 1
+        end
+        margin = margin[0, index]
+      end
+    end
+    return source if margin.nil? || margin.empty?
+    cleaned.map do |line|
+      line.start_with?(margin) ? line[margin.length, line.length - margin.length] : line
+    end.join("\n")
+  end
+
+  def self.indent(text, prefix, predicate = nil)
+    source = Py.str(text)
+    lines = source.split("\n", -1)
+    prefixed = lines.map do |line|
+      should = false
+      if predicate.nil?
+        should = line.length > 0 && !line.strip.empty?
+      else
+        should = Py.truthy(PyCall.call(predicate, [line], Py::Dict.new))
+      end
+      should ? Py.str(prefix) + line : line
+    end
+    prefixed.join("\n")
+  end
+end
+
+module PlatformModule
+  def self.system
+    if File.directory?("/System/Library")
+      "Darwin"
+    elsif File.directory?("/proc")
+      "Linux"
+    else
+      "Unknown"
+    end
+  end
+
+  def self.release
+    ""
+  end
+
+  def self.version
+    ""
+  end
+
+  def self.machine
+    if File.directory?("/System/Library")
+      "arm64"
+    else
+      "x86_64"
+    end
+  end
+
+  def self.processor
+    machine
+  end
+
+  def self.python_implementation
+    "CPython"
+  end
+
+  def self.python_version
+    "3.13.0"
+  end
+
+  def self.uname
+    @uname_class ||= Py::Collections.namedtuple("uname", ["system", "node", "release", "version", "machine"])
+    @uname_class.new(system, "localhost", release, version, machine)
+  end
+
+  def self.mac_ver
+    Py.tuple(["", Py.tuple(["", "", ""]), machine])
+  end
+
+  def self.win32_is_iot
+    false
+  end
+
+  def self.android_ver
+    entry = Py::Types::SimpleNamespace.new
+    entry.api_level = 0
+    entry
+  end
+end
+
+class PyCopyError < Py::Exception; end
+
+module CopyModule
+  Error = PyCopyError
+
+  def self.copy(value)
+    if value.is_a?(Py::ByteArray)
+      return Py::ByteArray.new(String.new(value))
+    end
+    if value.is_a?(Array)
+      return Py.list(value)
+    end
+    if value.is_a?(Py::Dict)
+      return value.copy
+    end
+    if value.is_a?(Py::Set)
+      return Py::FrozenSet.new(value.to_a) if value.is_a?(Py::FrozenSet)
+      return Py::Set.new(value.to_a)
+    end
+    if value.is_a?(Py::Deque)
+      return Py::Deque.new(value.to_a)
+    end
+    if value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(String) ||
+       value.is_a?(Py::Bytes) || value.is_a?(Py::Tuple) ||
+       value.is_a?(Py::Range) || value.is_a?(Py::View) ||
+       value.is_a?(Py::Slice) || value.is_a?(Py::MemoryView) ||
+       value.nil? || value.equal?(true) || value.equal?(false)
+
+      return value
+    end
+    if Py.custom_method?(value, "__copy__")
+      return Py.call_method(value, "__copy__")
+    end
+    begin
+      clone = value.class.allocate
+      value.instance_variables.each do |name|
+        clone.instance_variable_set(name, value.instance_variable_get(name))
+      end
+      clone
+    rescue
+      value
+    end
+  end
+
+  def self.deepcopy(value, memo = nil)
+    memo = {} if memo.nil?
+    if value.is_a?(Integer) || value.is_a?(Float) || value.is_a?(String) ||
+       value.is_a?(Py::Bytes) || value.is_a?(Py::Range) ||
+       value.is_a?(Py::Slice) || value.nil? ||
+       value.equal?(true) || value.equal?(false)
+
+      return value
+    end
+    key = value.object_id
+    return memo[key] if memo.key?(key)
+    if Py.custom_method?(value, "__deepcopy__")
+      return Py.call_method(value, "__deepcopy__", memo)
+    end
+    if value.is_a?(Array)
+      result = []
+      memo[key] = result
+      value.each { |item| result << deepcopy(item, memo) }
+      return result
+    end
+    if value.is_a?(Py::Dict)
+      result = value.copy
+      memo[key] = result
+      result.clear
+      value.each do |item_key|
+        result[deepcopy(item_key, memo)] = deepcopy(value[item_key], memo)
+      end
+      return result
+    end
+    if value.is_a?(Py::Tuple)
+      items = []
+      memo[key] = value
+      value.each { |item| items << deepcopy(item, memo) }
+      return Py.tuple(items)
+    end
+    if value.is_a?(Py::Set)
+      items = []
+      value.each { |item| items << deepcopy(item, memo) }
+      result = value.is_a?(Py::FrozenSet) ? Py::FrozenSet.new(items) : Py::Set.new(items)
+      memo[key] = result
+      return result
+    end
+    if value.is_a?(Py::ByteArray)
+      result = Py::ByteArray.new(String.new(value))
+      memo[key] = result
+      return result
+    end
+    if value.is_a?(Py::Deque)
+      result = Py::Deque.new([])
+      memo[key] = result
+      value.each { |item| result.append(deepcopy(item, memo)) }
+      return result
+    end
+    begin
+      clone = value.class.allocate
+      memo[key] = clone
+      value.instance_variables.each do |name|
+        clone.instance_variable_set(name, deepcopy(value.instance_variable_get(name), memo))
+      end
+      clone
+    rescue
+      value
+    end
+  end
+end
+
 module Py
   def self.import_dotted(name)
     parts = name.split(".")
@@ -12398,4 +12887,1042 @@ module Py
     end
     root
   end
+end
+
+module CollectionsAbcModule
+  PARENTS = {
+    hashable: [],
+    iterable: [],
+    iterator: [:iterable],
+    reversible: [:iterable],
+    generator: [:iterator],
+    sized: [],
+    container: [],
+    collection: [:sized, :iterable, :container],
+    callable: [],
+    set: [:collection],
+    mutableset: [:set],
+    mapping: [:collection],
+    mutablemapping: [:mapping],
+    mappingview: [:collection],
+    keysview: [:mappingview, :set],
+    itemsview: [:mappingview, :set],
+    valuesview: [:mappingview],
+    sequence: [:reversible, :collection],
+    mutablesequence: [:sequence],
+    bytestring: [:sequence],
+    awaitable: [],
+    coroutine: [:awaitable],
+    asynciterable: [],
+    asynciterator: [:asynciterable],
+    asyncgenerator: [:asynciterator],
+    buffer: []
+  }
+
+  build = Proc.new do |name, kind|
+    klass = Class.new
+    klass.instance_variable_set(:@__py_abc__, kind)
+    klass.instance_variable_set(:@__name__, "collections.abc." + name)
+    klass
+  end
+  Hashable = build.call("Hashable", :hashable)
+  Iterable = build.call("Iterable", :iterable)
+  Iterator = build.call("Iterator", :iterator)
+  Reversible = build.call("Reversible", :reversible)
+  Generator = build.call("Generator", :generator)
+  Sized = build.call("Sized", :sized)
+  Container = build.call("Container", :container)
+  Collection = build.call("Collection", :collection)
+  Callable = build.call("Callable", :callable)
+  Set = build.call("Set", :set)
+  MutableSet = build.call("MutableSet", :mutableset)
+  Mapping = build.call("Mapping", :mapping)
+  MutableMapping = build.call("MutableMapping", :mutablemapping)
+  MappingView = build.call("MappingView", :mappingview)
+  KeysView = build.call("KeysView", :keysview)
+  ItemsView = build.call("ItemsView", :itemsview)
+  ValuesView = build.call("ValuesView", :valuesview)
+  Sequence = build.call("Sequence", :sequence)
+  MutableSequence = build.call("MutableSequence", :mutablesequence)
+  ByteString = build.call("ByteString", :bytestring)
+  Awaitable = build.call("Awaitable", :awaitable)
+  Coroutine = build.call("Coroutine", :coroutine)
+  AsyncIterable = build.call("AsyncIterable", :asynciterable)
+  AsyncIterator = build.call("AsyncIterator", :asynciterator)
+  AsyncGenerator = build.call("AsyncGenerator", :asyncgenerator)
+  Buffer = build.call("Buffer", :buffer)
+
+  def self.abc_ancestors(kind)
+    result = [kind]
+    parents = PARENTS[kind] || []
+    parents.each { |parent| result.concat(abc_ancestors(parent)) }
+    result
+  end
+
+  def self.builtin_kinds(value)
+    if value.is_a?(Py::ByteArray)
+      return [:bytestring, :mutablesequence, :reversible]
+    end
+    if value.is_a?(Py::Bytes)
+      return [:bytestring, :sequence, :reversible, :hashable]
+    end
+    if value.is_a?(String)
+      return [:sequence, :reversible, :hashable]
+    end
+    if value.is_a?(Array)
+      return [:mutablesequence, :reversible]
+    end
+    if value.is_a?(Py::Tuple)
+      kinds = [:sequence, :reversible]
+      begin
+        Py.hash(value)
+        kinds << :hashable
+      rescue
+      end
+      return kinds
+    end
+    if value.is_a?(Py::Dict)
+      return [:mutablemapping, :reversible]
+    end
+    if value.is_a?(Py::View)
+      kind = value.instance_variable_get(:@kind)
+      return [:keysview, :reversible] if kind == :keys
+      return [:valuesview] if kind == :values
+      return [:itemsview, :reversible]
+    end
+    if value.is_a?(Py::Set)
+      return value.is_a?(Py::FrozenSet) ? [:set, :hashable] : [:set]
+    end
+    if value.is_a?(Py::Range)
+      return [:sequence, :reversible, :hashable]
+    end
+    if value.is_a?(Py::Deque)
+      return [:mutablesequence, :reversible]
+    end
+    if value.is_a?(Py::ArrayModule::ArrayType)
+      return [:mutablesequence, :reversible]
+    end
+    if value.is_a?(PyGenerator)
+      return [:generator]
+    end
+    if value.is_a?(Py::MemoryView)
+      return [:buffer]
+    end
+    if value.is_a?(Py::Slice) || value.is_a?(Integer) || value.is_a?(Float) ||
+       value.is_a?(Symbol) || value.nil? || value.equal?(true) || value.equal?(false)
+
+      return [:hashable]
+    end
+    if value.is_a?(Enumerator) || value.is_a?(PyMap) || value.is_a?(PyFilter) ||
+       value.is_a?(PyZip) || value.is_a?(PyEnumerate) || value.is_a?(PyReversed)
+
+      return [:iterator]
+    end
+    []
+  end
+
+  def self.kinds_for(value)
+    builtin = builtin_kinds(value)
+    return builtin unless builtin.empty?
+    result = []
+    if Py.custom_method?(value, "__iter__") || value.is_a?(Py::Dict) ||
+       (value.respond_to?(:each) && !value.is_a?(Module))
+      result << :iterable
+    end
+    if Py.custom_method?(value, "__next__") ||
+       (value.respond_to?(:next) && value.is_a?(PyGenerator))
+      result << :iterator
+    elsif Py.custom_method?(value, "next")
+      result << :iterator
+    end
+    if value.is_a?(Class) || value.is_a?(Proc) || value.is_a?(Method) ||
+       Py.custom_method?(value, "__call__")
+      result << :callable
+    end
+    if Py.custom_method?(value, "__len__")
+      result << :sized
+    end
+    if value.respond_to?(:length) || value.respond_to?(:size)
+      result << :sized unless value.is_a?(Module)
+    end
+    if Py.custom_method?(value, "__contains__")
+      result << :container
+    end
+    result << :hashable if result.empty?
+    result
+  end
+
+  def self.matches(value, klass)
+    target = klass.instance_variable_get(:@__py_abc__)
+    return false if target.nil?
+    kinds_for(value).each do |kind|
+      return true if abc_ancestors(kind).include?(target)
+    end
+    false
+  end
+
+  def self.class_kinds_single(cls)
+    if cls.instance_variable_defined?(:@__py_abc__)
+      return [cls.instance_variable_get(:@__py_abc__)]
+    end
+    return builtin_kinds([]) if cls == Array
+    return builtin_kinds("") if cls == String
+    return builtin_kinds(Py::Bytes.new("")) if cls == Py::Bytes
+    return builtin_kinds(Py::ByteArray.new("")) if cls == Py::ByteArray
+    return builtin_kinds(Py::Tuple.new([])) if cls == Py::Tuple
+    return builtin_kinds(Py::Dict.new) if cls == Py::Dict
+    return builtin_kinds(Py::Set.new([])) if cls == Py::Set
+    return builtin_kinds(Py::FrozenSet.new([])) if cls == Py::FrozenSet
+    return builtin_kinds(Py::Range.new(0, 1, 1)) if cls == Py::Range
+    return builtin_kinds(Py::Deque.new([])) if cls == Py::Deque
+    return builtin_kinds(Py::ArrayModule::ArrayType.allocate) if cls == Py::ArrayModule::ArrayType
+    result = []
+    result << :iterable if cls.method_defined?(:__iter__)
+    result << :iterator if cls.method_defined?(:__next__)
+    result << :callable if cls.method_defined?(:__call__)
+    result << :sized if cls.method_defined?(:__len__)
+    result << :container if cls.method_defined?(:__contains__)
+    result << :hashable if result.empty?
+    result
+  end
+
+  def self.class_kinds(cls)
+    result = []
+    if cls.instance_variable_defined?(:@__py_mro__)
+      cls.instance_variable_get(:@__py_mro__).each do |base|
+        result.concat(class_kinds_single(base))
+      end
+    else
+      current = cls
+      while current && current != Object && current != BasicObject
+        result.concat(class_kinds_single(current))
+        current = current.superclass
+      end
+    end
+    result
+  end
+
+  def self.issubclass_matches(value, klass)
+    target = klass.instance_variable_get(:@__py_abc__)
+    return false if target.nil?
+    class_kinds(value).each do |kind|
+      return true if abc_ancestors(kind).include?(target)
+    end
+    false
+  end
+end
+
+module Unittest
+  def self.call_decorated(func, args)
+    kwargs = Py::Dict.new
+    positional = args
+    if !positional.empty? && positional[positional.length - 1].is_a?(PyCall::Kwargs)
+      kwargs = positional[positional.length - 1].pairs
+      positional = positional[0, positional.length - 1]
+    end
+    PyCall.call(func, positional, kwargs)
+  end
+
+  def self.skip(reason = "skipped")
+    Proc.new do |value|
+      if value.is_a?(Class)
+        value.instance_variable_set(:@__py_skip_reason__, reason.to_s)
+        value
+      else
+        Proc.new do |*args|
+          raise SkipTest, reason.to_s
+        end
+      end
+    end
+  end
+
+  def self.skipIf(condition, reason = "skipped")
+    Proc.new do |value|
+      if Py.truthy(condition)
+        Unittest.skip(reason).call(value)
+      else
+        value
+      end
+    end
+  end
+
+  def self.skipUnless(condition, reason = "skipped")
+    Proc.new do |value|
+      if Py.truthy(condition)
+        value
+      else
+        Unittest.skip(reason).call(value)
+      end
+    end
+  end
+
+  def self.expectedFailure(value)
+    if value.is_a?(Class)
+      value.instance_variable_set(:@__py_expected_failure__, true)
+      return value
+    end
+    Proc.new do |*args|
+      begin
+        Unittest.call_decorated(value, args)
+      rescue SkipTest
+        raise
+      rescue Py::BaseException
+        nil
+      else
+        raise Py::AssertionError, "unexpected success"
+      end
+    end
+  end
+
+  def self.test_case_class?(klass)
+    return false unless klass.is_a?(Class)
+    if klass.instance_variable_defined?(:@__py_mro__)
+      return klass.instance_variable_get(:@__py_mro__).include?(TestCase)
+    end
+    current = klass
+    while current
+      return true if current == TestCase
+      break if current == Object || current == BasicObject
+      current = current.superclass
+    end
+    false
+  end
+
+  def self.test_case_classes
+    classes = TestCase.subclasses.dup
+    if Object.const_defined?(:ObjectSpace) && ObjectSpace.respond_to?(:each_object)
+      ObjectSpace.each_object(Class) do |klass|
+        next if classes.include?(klass)
+        next if klass == TestCase
+        classes << klass if test_case_class?(klass)
+      end
+    end
+    classes.sort_by { |klass| klass.to_s }
+  end
+
+  def self.main(*args)
+    failures = 0
+    errors = 0
+    skipped = 0
+    total = 0
+    test_case_classes.each do |test_class|
+      skip_reason = test_class.instance_variable_defined?(:@__py_skip_reason__) ?
+        test_class.instance_variable_get(:@__py_skip_reason__) : nil
+      names = test_class.instance_methods.map { |name| name.to_s }
+        .select { |name| name.start_with?("test_") }.sort
+      names.each do |name|
+        total += 1
+        if !skip_reason.nil?
+          skipped += 1
+          next
+        end
+        begin
+          if test_class.ancestors.include?(TestCase)
+            test = test_class.new(name)
+          else
+            test = test_class.allocate
+            test.instance_variable_set(:@name, name)
+          end
+        rescue => error
+          errors += 1
+          $stderr.puts("ERROR: " + test_class.to_s + ": " + error.class.to_s + ": " + error.message)
+          next
+        end
+        begin
+          test.setUp
+          test.send(name)
+        rescue SkipTest => error
+          skipped += 1
+        rescue Py::AssertionError => error
+          failures += 1
+          $stderr.puts("FAIL: " + test_class.to_s + "." + name + ": " + error.message)
+        rescue Py::Exception => error
+          errors += 1
+          $stderr.puts("ERROR: " + test_class.to_s + "." + name + ": " + error.class.to_s + ": " + error.message)
+        rescue => error
+          errors += 1
+          $stderr.puts("ERROR: " + test_class.to_s + "." + name + ": " + error.class.to_s + ": " + error.message)
+        ensure
+          begin
+            test.tearDown
+          rescue => error
+          end
+          begin
+            test.doCleanups
+          rescue => error
+          end
+        end
+      end
+    end
+    $stderr.puts("Ran " + total.to_s + " tests")
+    if failures + errors > 0
+      $stderr.puts("FAILED (failures=" + failures.to_s + ", errors=" + errors.to_s + ", skipped=" + skipped.to_s + ")")
+    elsif skipped > 0
+      $stderr.puts("OK (skipped=" + skipped.to_s + ")")
+    end
+    raise Py::SystemExit.new(1) if failures + errors > 0
+    nil
+  end
+
+  class TestCase
+    def addCleanup(function, *args)
+      @__py_cleanups ||= []
+      @__py_cleanups << [function, args]
+      function
+    end
+
+    def doCleanups
+      @__py_cleanups ||= []
+      while !@__py_cleanups.empty?
+        pair = @__py_cleanups.pop
+        PyCall.call(pair[0], pair[1], Py::Dict.new)
+      end
+      nil
+    end
+
+    def enterContext(manager)
+      result = Py.enter(manager)
+      addCleanup(Proc.new { |*args| Py.exit(manager, nil) })
+      result
+    end
+
+    def assertDictContainsSubset(subset, dictionary, msg = nil)
+      subset.each do |key|
+        unless dictionary.respond_to?(:key?) && dictionary.key?(key)
+          fail(msg || ("missing key " + Py.repr(key)))
+        end
+        unless Py.eq(dictionary[key], subset[key])
+          fail(msg || (Py.repr(subset[key]) + " != " + Py.repr(dictionary[key])))
+        end
+      end
+    end
+  end
+end
+
+class PyEnvironmentVarGuard
+  def initialize
+    @saved = {}
+  end
+
+  def __enter__
+    self
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    @saved.keys.each do |name|
+      if @saved[name].nil?
+        ENV.delete(name)
+      else
+        ENV[name] = @saved[name]
+      end
+    end
+    @saved = {}
+    nil
+  end
+
+  def [](name)
+    ENV[name.to_s]
+  end
+
+  def []=(name, value)
+    name = name.to_s
+    @saved[name] = ENV[name] unless @saved.key?(name)
+    ENV[name] = value.nil? ? nil : value.to_s
+  end
+
+  def set(name, value)
+    self[name] = value
+  end
+
+  def unset(name)
+    self[name] = nil
+  end
+end
+
+class PyCaptureStream
+  def initialize(which)
+    @which = which
+    @target = nil
+    @saved = nil
+  end
+
+  def __enter__
+    @target = Py::IO::StringIO.new("")
+    if @which == "stdout"
+      @saved = $__py_sys_stdout
+      $__py_sys_stdout = @target
+    else
+      @saved = $__py_sys_stderr
+      $__py_sys_stderr = @target
+    end
+    @target
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    if @which == "stdout"
+      $__py_sys_stdout = @saved
+    else
+      $__py_sys_stderr = @saved
+    end
+    nil
+  end
+end
+
+module TestSupport
+  def self.import_module(name, *args)
+    begin
+      Py.import_module(Py.str(name))
+    rescue Py::ImportError
+      raise Unittest::SkipTest, "import of " + Py.str(name) + " skipped"
+    end
+  end
+
+  def self.import_fresh_module(name, *args)
+    Py.import_module(Py.str(name))
+  end
+
+  def self.threading_helper
+    self
+  end
+
+  def self.socket_helper
+    self
+  end
+
+  def self.os_helper
+    self
+  end
+
+  def self.warnings_helper
+    self
+  end
+
+  def self.import_helper
+    self
+  end
+
+  def self.script_helper
+    self
+  end
+
+  def self.captured_stdout
+    PyCaptureStream.new("stdout")
+  end
+
+  def self.captured_stderr
+    PyCaptureStream.new("stderr")
+  end
+
+  def self.capture_stdout
+    PyCaptureStream.new("stdout")
+  end
+
+  def self.capture_stderr
+    PyCaptureStream.new("stderr")
+  end
+
+  def self.EnvironmentVarGuard
+    PyEnvironmentVarGuard
+  end
+
+  def self.TESTFN_NONASCII
+    "/tmp/py2mrb-testfile-\u00e9"
+  end
+
+  def self._1G
+    1 << 30
+  end
+
+  def self._2G
+    2 << 30
+  end
+
+  def self._4G
+    4 << 30
+  end
+
+  def self.SMALLEST
+    -2147483648
+  end
+
+  def self.LARGEST
+    2147483647
+  end
+
+  def self.SHORT_TIMEOUT
+    30.0
+  end
+
+  def self.LOOPBACK_TIMEOUT
+    30.0
+  end
+
+  def self.STDLIB_DIR
+    Dir.pwd
+  end
+
+  def self.HAVE_DOCSTRINGS
+    true
+  end
+
+  def self.Py_DEBUG
+    false
+  end
+
+  def self.MS_WINDOWS
+    false
+  end
+
+  def self.has_fork_support
+    false
+  end
+
+  def self.verbose
+    false
+  end
+
+  def self.is_resource_enabled(resource)
+    false
+  end
+
+  def self.bigmemtest(size, memuse = 1)
+    Proc.new do |value|
+      Proc.new do |*args|
+        raise Unittest::SkipTest, "big memory test skipped"
+      end
+    end
+  end
+
+  def self.bigaddrspacetest(value)
+    Proc.new do |*args|
+      raise Unittest::SkipTest, "big address space test skipped"
+    end
+  end
+
+  def self.requires_resource(resource)
+    Proc.new { |value| value }
+  end
+
+  def self.requires_subprocess(value)
+    value
+  end
+
+  def self.requires_docstrings(value)
+    value
+  end
+
+  def self.requires_fork
+    Proc.new { |value| value }
+  end
+
+  def self.requires_IEEE_754(value)
+    value
+  end
+
+  def self.requires_zlib(value)
+    value
+  end
+
+  def self.requires_gil_enabled(value)
+    value
+  end
+
+  def self.requires_specialization(value)
+    value
+  end
+
+  def self.requires_debug_ranges(value)
+    value
+  end
+
+  def self.requires_working_socket(*args)
+    nil
+  end
+
+  def self.requires_working_threading(*args)
+    nil
+  end
+
+  def self.check_free_after_iterating(test, iter, cls, args = nil)
+    nil
+  end
+
+  def self.is_apple_mobile
+    false
+  end
+
+  def self.is_apple
+    File.directory?("/System/Library")
+  end
+
+  def self.findfile(name)
+    candidate = File.join(Dir.pwd, Py.str(name))
+    File.exist?(candidate) ? candidate : Py.str(name)
+  end
+
+  def self.get_attribute(obj, name)
+    begin
+      Py.getattr(obj, name)
+    rescue Py::AttributeError
+      nil
+    end
+  end
+
+  def self.sortdict
+    Py::Dict
+  end
+end
+
+module Operator
+  def self.length_hint(obj, default = 0)
+    if Py.hasattr(obj, "__length_hint__")
+      return Py.call_method(obj, "__length_hint__")
+    end
+    if Py.hasattr(obj, "__len__")
+      return Py.len(obj)
+    end
+    default
+  end
+end
+
+module Funtools
+  def self.cmp_to_key(comparison)
+    Proc.new do |value|
+      PyCmpKey.new(comparison, value)
+    end
+  end
+end
+
+class PyCmpKey
+  def initialize(comparison, value)
+    @comparison = comparison
+    @value = value
+  end
+
+  def compare(other)
+    PyCall.call(@comparison, [@value, other.value], Py::Dict.new)
+  end
+
+  def value
+    @value
+  end
+
+  def <(other)
+    compare(other) < 0
+  end
+
+  def <=(other)
+    compare(other) <= 0
+  end
+
+  def >(other)
+    compare(other) > 0
+  end
+
+  def >=(other)
+    compare(other) >= 0
+  end
+
+  def ==(other)
+    other.is_a?(PyCmpKey) && compare(other) == 0
+  end
+end
+
+module ColorsysModule
+  ONE_THIRD = 1.0 / 3.0
+  ONE_SIXTH = 1.0 / 6.0
+  TWO_THIRD = 2.0 / 3.0
+
+  def self.rgb_to_yiq(r, g, b)
+    r = Py.float(r)
+    g = Py.float(g)
+    b = Py.float(b)
+    y = 0.30 * r + 0.59 * g + 0.11 * b
+    i = 0.74 * (r - y) - 0.27 * (b - y)
+    q = 0.48 * (r - y) + 0.41 * (b - y)
+    Py.tuple([y, i, q])
+  end
+
+  def self.yiq_to_rgb(y, i, q)
+    y = Py.float(y)
+    i = Py.float(i)
+    q = Py.float(q)
+    r = y + 0.9468822170900693 * i + 0.6235565819861433 * q
+    g = y - 0.27478764629897834 * i - 0.6356910791873801 * q
+    b = y - 1.1085450346420322 * i + 1.7090069284064666 * q
+    r = 0.0 if r < 0.0
+    g = 0.0 if g < 0.0
+    b = 0.0 if b < 0.0
+    r = 1.0 if r > 1.0
+    g = 1.0 if g > 1.0
+    b = 1.0 if b > 1.0
+    Py.tuple([r, g, b])
+  end
+
+  def self.rgb_to_hls(r, g, b)
+    r = Py.float(r)
+    g = Py.float(g)
+    b = Py.float(b)
+    maxc = r
+    maxc = g if g > maxc
+    maxc = b if b > maxc
+    minc = r
+    minc = g if g < minc
+    minc = b if b < minc
+    sumc = maxc + minc
+    rangec = maxc - minc
+    l = sumc / 2.0
+    return Py.tuple([0.0, l, 0.0]) if minc == maxc
+    s = l <= 0.5 ? rangec / sumc : rangec / (2.0 - maxc - minc)
+    rc = (maxc - r) / rangec
+    gc = (maxc - g) / rangec
+    bc = (maxc - b) / rangec
+    if r == maxc
+      h = bc - gc
+    elsif g == maxc
+      h = 2.0 + rc - bc
+    else
+      h = 4.0 + gc - rc
+    end
+    h = (h / 6.0) % 1.0
+    Py.tuple([h, l, s])
+  end
+
+  def self.hls_to_rgb(h, l, s)
+    h = Py.float(h)
+    l = Py.float(l)
+    s = Py.float(s)
+    return Py.tuple([l, l, l]) if s == 0.0
+    m2 = l <= 0.5 ? l * (1.0 + s) : l + s - (l * s)
+    m1 = 2.0 * l - m2
+    Py.tuple([hls_v(m1, m2, h + ONE_THIRD), hls_v(m1, m2, h), hls_v(m1, m2, h - ONE_THIRD)])
+  end
+
+  def self.hls_v(m1, m2, hue)
+    hue = hue % 1.0
+    return m1 + (m2 - m1) * hue * 6.0 if hue < ONE_SIXTH
+    return m2 if hue < 0.5
+    return m1 + (m2 - m1) * (TWO_THIRD - hue) * 6.0 if hue < TWO_THIRD
+    m1
+  end
+
+  def self.rgb_to_hsv(r, g, b)
+    r = Py.float(r)
+    g = Py.float(g)
+    b = Py.float(b)
+    maxc = r
+    maxc = g if g > maxc
+    maxc = b if b > maxc
+    minc = r
+    minc = g if g < minc
+    minc = b if b < minc
+    rangec = maxc - minc
+    v = maxc
+    return Py.tuple([0.0, 0.0, v]) if minc == maxc
+    s = rangec / maxc
+    rc = (maxc - r) / rangec
+    gc = (maxc - g) / rangec
+    bc = (maxc - b) / rangec
+    if r == maxc
+      h = bc - gc
+    elsif g == maxc
+      h = 2.0 + rc - bc
+    else
+      h = 4.0 + gc - rc
+    end
+    h = (h / 6.0) % 1.0
+    Py.tuple([h, s, v])
+  end
+
+  def self.hsv_to_rgb(h, s, v)
+    h = Py.float(h)
+    s = Py.float(s)
+    v = Py.float(v)
+    return Py.tuple([v, v, v]) if s == 0.0
+    i = (h * 6.0).to_i
+    f = (h * 6.0) - i
+    p = v * (1.0 - s)
+    q = v * (1.0 - s * f)
+    t = v * (1.0 - s * (1.0 - f))
+    i = i % 6
+    result = if i == 0
+      [v, t, p]
+    elsif i == 1
+      [q, v, p]
+    elsif i == 2
+      [p, v, t]
+    elsif i == 3
+      [p, q, v]
+    elsif i == 4
+      [t, p, v]
+    else
+      [v, p, q]
+    end
+    Py.tuple(result)
+  end
+end
+
+module OsPath
+  def self.split(path)
+    text = Py.str(path)
+    index = text.rindex("/")
+    return Py.tuple(["", text]) if index.nil?
+    head = text[0, index + 1]
+    tail = text[index + 1, text.length - index - 1]
+    while head.length > 1 && head[head.length - 1, 1] == "/" && head != "/" * head.length
+      head = head[0, head.length - 1]
+    end
+    Py.tuple([head, tail])
+  end
+
+  def self.normcase(path)
+    Py.str(path)
+  end
+end
+
+module Py
+  class BaseExceptionGroup < BaseException; end
+  class ExceptionGroup < Exception; end
+  class BufferError < Exception; end
+  class ModuleNotFoundError < ImportError; end
+  class UnboundLocalError < NameError; end
+  class BlockingIOError < OSError; end
+  class ChildProcessError < OSError; end
+  class ConnectionError < OSError; end
+  class BrokenPipeError < ConnectionError; end
+  class ConnectionAbortedError < ConnectionError; end
+  class ConnectionRefusedError < ConnectionError; end
+  class ConnectionResetError < ConnectionError; end
+  class FileExistsError < OSError; end
+  class FileNotFoundError < OSError; end
+  class InterruptedError < OSError; end
+  class IsADirectoryError < OSError; end
+  class NotADirectoryError < OSError; end
+  class PermissionError < OSError; end
+  class ProcessLookupError < OSError; end
+  class TimeoutError < OSError; end
+  class ReferenceError < Exception; end
+  class PythonFinalizationError < RuntimeError; end
+  class StopAsyncIteration < Exception; end
+  class SystemError < Exception; end
+  class TabError < IndentationError; end
+  class UnicodeDecodeError < UnicodeError; end
+  class UnicodeEncodeError < UnicodeError; end
+  class UnicodeTranslateError < UnicodeError; end
+  class Warning < Exception; end
+  class BytesWarning < Warning; end
+  class DeprecationWarning < Warning; end
+  class EncodingWarning < Warning; end
+  class FutureWarning < Warning; end
+  class ImportWarning < Warning; end
+  class PendingDeprecationWarning < Warning; end
+  class ResourceWarning < Warning; end
+  class RuntimeWarning < Warning; end
+  class SyntaxWarning < Warning; end
+  class UnicodeWarning < Warning; end
+  class UserWarning < Warning; end
+
+  class BaseException
+    def __setstate__(state)
+      @py_state = state
+      nil
+    end
+  end
+
+  module Builtins
+    EXCEPTION_EXPORTS = [
+      ["BaseException", Py::BaseException],
+      ["BaseExceptionGroup", Py::BaseExceptionGroup],
+      ["GeneratorExit", Py::GeneratorExit],
+      ["KeyboardInterrupt", Py::KeyboardInterrupt],
+      ["SystemExit", Py::SystemExit],
+      ["Exception", Py::Exception],
+      ["ArithmeticError", Py::ArithmeticError],
+      ["FloatingPointError", Py::FloatingPointError],
+      ["OverflowError", Py::OverflowError],
+      ["ZeroDivisionError", Py::ZeroDivisionError],
+      ["AssertionError", Py::AssertionError],
+      ["AttributeError", Py::AttributeError],
+      ["BufferError", Py::BufferError],
+      ["EOFError", Py::EOFError],
+      ["ExceptionGroup", Py::ExceptionGroup],
+      ["ImportError", Py::ImportError],
+      ["ModuleNotFoundError", Py::ModuleNotFoundError],
+      ["LookupError", Py::LookupError],
+      ["IndexError", Py::IndexError],
+      ["KeyError", Py::KeyError],
+      ["MemoryError", Py::MemoryError],
+      ["NameError", Py::NameError],
+      ["UnboundLocalError", Py::UnboundLocalError],
+      ["OSError", Py::OSError],
+      ["BlockingIOError", Py::BlockingIOError],
+      ["ChildProcessError", Py::ChildProcessError],
+      ["ConnectionError", Py::ConnectionError],
+      ["BrokenPipeError", Py::BrokenPipeError],
+      ["ConnectionAbortedError", Py::ConnectionAbortedError],
+      ["ConnectionRefusedError", Py::ConnectionRefusedError],
+      ["ConnectionResetError", Py::ConnectionResetError],
+      ["FileExistsError", Py::FileExistsError],
+      ["FileNotFoundError", Py::FileNotFoundError],
+      ["InterruptedError", Py::InterruptedError],
+      ["IsADirectoryError", Py::IsADirectoryError],
+      ["NotADirectoryError", Py::NotADirectoryError],
+      ["PermissionError", Py::PermissionError],
+      ["ProcessLookupError", Py::ProcessLookupError],
+      ["TimeoutError", Py::TimeoutError],
+      ["ReferenceError", Py::ReferenceError],
+      ["RuntimeError", Py::RuntimeError],
+      ["NotImplementedError", Py::NotImplementedError],
+      ["PythonFinalizationError", Py::PythonFinalizationError],
+      ["RecursionError", Py::RecursionError],
+      ["StopAsyncIteration", Py::StopAsyncIteration],
+      ["StopIteration", Py::StopIteration],
+      ["SyntaxError", Py::SyntaxError],
+      ["IndentationError", Py::IndentationError],
+      ["TabError", Py::TabError],
+      ["SystemError", Py::SystemError],
+      ["TypeError", Py::TypeError],
+      ["ValueError", Py::ValueError],
+      ["UnicodeError", Py::UnicodeError],
+      ["UnicodeDecodeError", Py::UnicodeDecodeError],
+      ["UnicodeEncodeError", Py::UnicodeEncodeError],
+      ["UnicodeTranslateError", Py::UnicodeTranslateError],
+      ["Warning", Py::Warning],
+      ["BytesWarning", Py::BytesWarning],
+      ["DeprecationWarning", Py::DeprecationWarning],
+      ["EncodingWarning", Py::EncodingWarning],
+      ["FutureWarning", Py::FutureWarning],
+      ["ImportWarning", Py::ImportWarning],
+      ["PendingDeprecationWarning", Py::PendingDeprecationWarning],
+      ["ResourceWarning", Py::ResourceWarning],
+      ["RuntimeWarning", Py::RuntimeWarning],
+      ["SyntaxWarning", Py::SyntaxWarning],
+      ["UnicodeWarning", Py::UnicodeWarning],
+      ["UserWarning", Py::UserWarning]
+    ]
+
+    EXCEPTION_EXPORTS.each do |entry|
+      const_set(entry[0], entry[1]) unless const_defined?(entry[0])
+    end
+
+    def self.__dict__
+      result = Py::Dict.new
+      EXCEPTION_EXPORTS.each do |entry|
+        result[entry[0]] = entry[1]
+      end
+      result
+    end
+  end
+end
+
+module FutureModule
+  def self.annotations; true; end
+  def self.barrier; true; end
+  def self.generator_stop; true; end
+  def self.division; true; end
+  def self.absolute_import; true; end
+  def self.print_function; true; end
+  def self.unicode_literals; true; end
+  def self.nested_scopes; true; end
+  def self.with_statement; true; end
 end
