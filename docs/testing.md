@@ -108,14 +108,14 @@ Baseline measured against CPython **3.13.7** (`Lib/test` top-level
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile top-level tests as-is | 197 / 391 (50.4%) | dotted imports supported; profile exclusions, dynamic imports, and remaining gaps |
-| Tier C unittest run | 5 pass, 19 skip, 7 no tests, 166 fail (197 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 5 passing modules |
+| Compile top-level tests as-is | 238 / 391 (60.9%) | dotted imports and general class bodies supported; profile exclusions, dynamic imports, and remaining gaps |
+| Tier C unittest run | 7 pass, 22 skip, 7 no tests, 202 fail (238 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 7 passing modules |
 
 Import syntax now covers dotted forms as well: `import a.b` binds the root
 module `a`, `import a.b as c` binds `c`, and submodule attributes and
 `from a.b import name` children resolve through the runtime. Unknown modules
 still compile to a runtime `Py.import_module`/`Py.import_from` call and raise
-`ImportError` at run time. `import *` and dynamic imports remain deferred.
+`ImportError` at run time. `import *` is supported for project modules and selected runtime modules (`sys`, `itertools`, `contextlib`, `collections.abc`); unknown star imports and dynamic imports remain deferred.
 That raises compile acceptance but is not a behavioral pass rate. CPython test
 modules still need `unittest`, `test.support`, and much more of the standard
 library before Tier C can run them; the expanded shims now cover the modules
@@ -180,9 +180,10 @@ compiler's syntax diagnostics, including positions.
 
 `scripts/cpython-tests.py` compiles and runs CPython test modules under the
 runtime shims. On CPython 3.13.7 it scans 391 top-level `test_*.py` files,
-compiles 197, and the allowlist currently verifies 5 passing modules:
-`test_colorsys`, `test_errno`, `test_generator_stop`, `test_getopt`, and
-`test_int_literal`. The expanded shims cover:
+compiles 238, and the allowlist currently verifies 7 passing modules:
+`test_bisect`, `test_colorsys`, `test_contains`, `test_errno`,
+`test_generator_stop`, `test_getopt`, and `test_int_literal`. The expanded
+shims cover:
 
 - `unittest`: `TestCase`, assertion methods, `assertRaises` /
   `assertRaisesRegex`, `setUp`/`tearDown`, `addCleanup`/`doCleanups`,
@@ -194,11 +195,14 @@ compiles 197, and the allowlist currently verifies 5 passing modules:
   `SkipTest`), `import_fresh_module`, big-memory/big-address-space skip
   decorators, and `check_syntax_error`;
 - standard-module shims: `contextlib`, `textwrap`, `platform`, `copy`,
-  `colorsys`, `getopt`, `doctest`, `collections.abc`, and `__future__`;
+  `colorsys`, `getopt`, `doctest`, `collections.abc`, `__future__`, `warnings`,
+  `weakref`, `stat`, `tempfile`, `pickle`, `pathlib`, and `unittest.mock`;
 - CPython compatibility helpers: the builtin exception hierarchy, `__class__`,
   `NotImplemented`, `builtins.__dict__`, truthiness-coerced internal rich
   comparisons, generator StopIteration chaining, and `sys.stdout` routing for
-  `print`.
+  `print`;
+- compiler widenings: general statements and nested classes in class bodies,
+  starred displays and assignments, dict unpacking, and limited star imports.
 
 The runner does not modify the test files. It:
 
@@ -218,7 +222,9 @@ The allowlist is module-level today:
 {
   "format": "py2mrb-cpython-allowlist/1",
   "modules": [
+    {"module": "test_bisect", "status": "pass"},
     {"module": "test_colorsys", "status": "pass"},
+    {"module": "test_contains", "status": "pass"},
     {"module": "test_errno", "status": "pass"},
     {"module": "test_generator_stop", "status": "pass"},
     {"module": "test_getopt", "status": "pass"},

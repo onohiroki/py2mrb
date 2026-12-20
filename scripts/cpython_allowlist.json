@@ -2,7 +2,15 @@
   "format": "py2mrb-cpython-allowlist/1",
   "modules": [
     {
+      "module": "test_bisect",
+      "status": "pass"
+    },
+    {
       "module": "test_colorsys",
+      "status": "pass"
+    },
+    {
+      "module": "test_contains",
       "status": "pass"
     },
     {
