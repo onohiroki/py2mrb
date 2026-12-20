@@ -238,6 +238,44 @@ module Py
       @py_suppress_context = value
     end
 
+    def __cause__
+      @py_cause
+    end
+
+    def __cause__=(value)
+      @py_cause = value
+      @py_suppress_context = true unless value.nil?
+    end
+
+    def __context__
+      @py_context
+    end
+
+    def __context__=(value)
+      @py_context = value
+    end
+
+    def __suppress_context__
+      @py_suppress_context || false
+    end
+
+    def __suppress_context__=(value)
+      @py_suppress_context = value ? true : false
+    end
+
+    def with_traceback(tb)
+      @py_traceback = tb
+      self
+    end
+
+    def __traceback__
+      @py_traceback
+    end
+
+    def __traceback__=(value)
+      @py_traceback = value
+    end
+
     def py_original
       @py_original
     end
