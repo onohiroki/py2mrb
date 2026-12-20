@@ -3207,16 +3207,51 @@ module Py
     elsif a.is_a?(Py::Set) || b.is_a?(Py::Set)
       raise Py::TypeError, "unsupported operand type(s) for *"
     elsif a.is_a?(Py::Tuple)
-      raise Py::TypeError, "can't multiply sequence by non-int" unless b.is_a?(Integer)
+      unless b.is_a?(Integer)
+        begin
+          b = PyIndexHelper.index(b)
+        rescue Py::TypeError
+          raise Py::TypeError, "can't multiply sequence by non-int of type '" + Py.class_name(b.class) + "'"
+        end
+      end
       a * b
-    elsif a.is_a?(Integer) && b.is_a?(Py::Tuple)
+    elsif b.is_a?(Py::Tuple)
+      unless a.is_a?(Integer)
+        begin
+          a = PyIndexHelper.index(a)
+        rescue Py::TypeError
+          raise Py::TypeError, "can't multiply sequence by non-int of type '" + Py.class_name(a.class) + "'"
+        end
+      end
       b * a
-    elsif a.is_a?(Array) && b.is_a?(Integer)
-      raise Py::MemoryError if b > 0 && a.length * b > 10_000_000
-      b <= 0 ? [] : a * b
-    elsif a.is_a?(Integer) && b.is_a?(Array)
-      raise Py::MemoryError if a > 0 && b.length * a > 10_000_000
-      a <= 0 ? [] : b * a
+    elsif a.is_a?(Array)
+      unless b.is_a?(Integer)
+        begin
+          b = PyIndexHelper.index(b)
+        rescue Py::TypeError
+          b = nil
+        end
+      end
+      unless b.nil?
+        raise Py::MemoryError if b > 0 && a.length * b > 10_000_000
+        return b <= 0 ? [] : a * b
+      end
+      # fall through to generic path when not an index
+      if a.is_a?(Numeric) && b.is_a?(Numeric)
+        return num(a) * num(b)
+      end
+    elsif b.is_a?(Array)
+      unless a.is_a?(Integer)
+        begin
+          a = PyIndexHelper.index(a)
+        rescue Py::TypeError
+          a = nil
+        end
+      end
+      unless a.nil?
+        raise Py::MemoryError if a > 0 && b.length * a > 10_000_000
+        return a <= 0 ? [] : b * a
+      end
     else
       if !a.is_a?(Module)
         if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:*).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
@@ -4359,11 +4394,11 @@ module Py
   end
 
   def self.slice_indices(length, sl)
-    step = sl.step.nil? ? 1 : sl.step
+    step = sl.step.nil? ? 1 : PyIndexHelper.index(sl.step)
     raise Py::ValueError, "slice step cannot be zero" if step == 0
     if step > 0
-      start = sl.start.nil? ? 0 : sl.start
-      stop = sl.stop.nil? ? length : sl.stop
+      start = sl.start.nil? ? 0 : PyIndexHelper.index(sl.start)
+      stop = sl.stop.nil? ? length : PyIndexHelper.index(sl.stop)
       start += length if start < 0
       stop += length if stop < 0
       start = 0 if start < 0
@@ -4371,8 +4406,8 @@ module Py
       start = length if start > length
       stop = length if stop > length
     else
-      start = sl.start.nil? ? length - 1 : sl.start
-      stop = sl.stop.nil? ? -1 : sl.stop
+      start = sl.start.nil? ? length - 1 : PyIndexHelper.index(sl.start)
+      stop = sl.stop.nil? ? -1 : PyIndexHelper.index(sl.stop)
       start += length if start < 0
       if !sl.stop.nil?
         stop += length if stop < 0
