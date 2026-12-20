@@ -2,6 +2,7 @@ package compiler
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"github.com/ludo-technologies/grove/python/parser"
@@ -50,6 +51,34 @@ func TestCompileClass(t *testing.T) {
 
 func TestCompileDottedImports(t *testing.T) {
 	src := "import os.path\nimport unittest.mock as mock\nfrom test.support.os_helper import TESTFN\nprint(os.path.join('a', 'b'), TESTFN)\n"
+	if _, err := compileSource(t, src); err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+}
+
+func TestCompileManyDecoratedClassMethods(t *testing.T) {
+	src := "def deco(f):\n    return f\nclass A:\n"
+	for i := 0; i < 20; i++ {
+		src += fmt.Sprintf("    @deco\n    def test_%d(self):\n        pass\n", i)
+	}
+	irep, err := compileSource(t, src)
+	if err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+	var check func(*bytecode.Irep)
+	check = func(ir *bytecode.Irep) {
+		if ir.Nregs > 255 {
+			t.Fatalf("irep uses %d registers; bytecode register operands are 8-bit", ir.Nregs)
+		}
+		for _, child := range ir.Reps {
+			check(child)
+		}
+	}
+	check(irep)
+}
+
+func TestCompileEntryDefinesFileName(t *testing.T) {
+	src := "print(__file__)\n"
 	if _, err := compileSource(t, src); err != nil {
 		t.Fatalf("Compile: %v", err)
 	}

@@ -702,38 +702,50 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 	}
 
 	for _, stmt := range def.Body {
-		switch st := stmt.(type) {
-		case *ast.FunctionDef:
-			c.compileFunctionDef(s, st, true)
-		case *ast.Assign:
-			value := s.alloc(1)
-			c.compileExpr(s, st.Value, value)
-			for _, target := range st.Targets {
-				name, ok := target.(*ast.Name)
-				if !ok {
-					c.failNode(target, "unsupported class attribute target %T", target)
-					return nil
+		sp0 := s.sp
+		func() {
+			defer func() {
+				s.sp = sp0
+				if s.sp < s.nlocals {
+					s.sp = s.nlocals
 				}
-				s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
-			}
-		case *ast.AnnAssign:
-			if st.Value != nil {
-				name, ok := st.Target.(*ast.Name)
-				if !ok {
-					c.failNode(st.Target, "unsupported class attribute target %T", st.Target)
-					return nil
-				}
+			}()
+			switch st := stmt.(type) {
+			case *ast.FunctionDef:
+				c.compileFunctionDef(s, st, true)
+			case *ast.Assign:
 				value := s.alloc(1)
 				c.compileExpr(s, st.Value, value)
-				s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
+				for _, target := range st.Targets {
+					name, ok := target.(*ast.Name)
+					if !ok {
+						c.failNode(target, "unsupported class attribute target %T", target)
+						return
+					}
+					s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
+				}
+			case *ast.AnnAssign:
+				if st.Value != nil {
+					name, ok := st.Target.(*ast.Name)
+					if !ok {
+						c.failNode(st.Target, "unsupported class attribute target %T", st.Target)
+						return
+					}
+					value := s.alloc(1)
+					c.compileExpr(s, st.Value, value)
+					s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
+				}
+			case *ast.Pass:
+			case *ast.ExprStmt:
+				if _, ok := st.Value.(*ast.Constant); !ok {
+					c.compileStmt(s, stmt)
+				}
+			default:
+				c.failNode(stmt, "class body statement %T is not implemented yet", stmt)
+				return
 			}
-		case *ast.Pass:
-		case *ast.ExprStmt:
-			if _, ok := st.Value.(*ast.Constant); !ok {
-				c.compileStmt(s, stmt)
-			}
-		default:
-			c.failNode(stmt, "class body statement %T is not implemented yet", stmt)
+		}()
+		if c.err != nil {
 			return nil
 		}
 	}

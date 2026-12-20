@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -96,6 +97,7 @@ func compileProgram(ctx context.Context, mod *ast.Module, file string, src []byt
 		}
 	} else {
 		c.info = collectProgramInfo(mod, "__main__", "")
+		c.info.globals["__file__"] = true
 	}
 	if err := c.loadProject(mod); err != nil {
 		return nil, err
@@ -145,6 +147,13 @@ func compileProgram(ctx context.Context, mod *ast.Module, file string, src []byt
 		nameReg := top.alloc(1)
 		c.compileStringLiteral(top, nameReg, "__main__")
 		top.emit(bytecode.OpSETGV, uint32(nameReg), top.sym(top.globalName("__name__")))
+		filePath := file
+		if absolute, err := filepath.Abs(file); err == nil {
+			filePath = absolute
+		}
+		fileReg := top.alloc(1)
+		c.compileStringLiteral(top, fileReg, filePath)
+		top.emit(bytecode.OpSETGV, uint32(fileReg), top.sym(top.globalName("__file__")))
 		programName := file
 		if programName == "" {
 			programName = "<string>"
