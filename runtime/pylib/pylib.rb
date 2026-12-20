@@ -470,6 +470,7 @@ module Py
     end
 
     def *(count)
+      count = count.is_a?(Integer) ? count : ::PyIndexHelper.index(count)
       return Py::Tuple.new([]) if count <= 0
       Py::Tuple.new(@items * count)
     end
@@ -529,6 +530,7 @@ module Py
     end
 
     def *(count)
+      count = count.is_a?(Integer) ? count : ::PyIndexHelper.index(count)
       return Py::Bytes.new("") if count <= 0
       Py::Bytes.new(String.new(self) * count)
     end
@@ -9222,6 +9224,7 @@ class NamedTupleBase < Py::Tuple
   end
 
   def *(count)
+    count = count.is_a?(Integer) ? count : ::PyIndexHelper.index(count)
     Py.tuple(@values * count)
   end
 
@@ -15980,5 +15983,59 @@ module EnumModule
   class IntEnum < Enum
   end
   class StrEnum < Enum
+  end
+end
+
+class Py::Tuple
+  def __mul__(other)
+    Py.mul(self, other)
+  end
+  def __rmul__(other)
+    Py.mul(other, self)
+  end
+  def __getitem__(index)
+    Py.getitem(self, index)
+  end
+end
+
+class Py::Bytes
+  def __mul__(other)
+    Py.mul(self, other)
+  end
+  def __rmul__(other)
+    Py.mul(other, self)
+  end
+  def __getitem__(index)
+    Py.getitem(self, index)
+  end
+end
+
+class Py::ByteArray
+  def __mul__(other)
+    Py.mul(self, other)
+  end
+  def __rmul__(other)
+    Py.mul(other, self)
+  end
+  def __getitem__(index)
+    Py.getitem(self, index)
+  end
+end
+
+class Array
+  def __mul__(other)
+    Py.mul(self, other)
+  end
+  def __rmul__(other)
+    Py.mul(other, self)
+  end
+end
+
+class String
+  def __mul__(other)
+    Py.mul(self, other)
+  end
+  def __rmul__(other)
+    Py.mul(other, self)
   end
 end
