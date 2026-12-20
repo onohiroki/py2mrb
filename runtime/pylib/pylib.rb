@@ -5907,6 +5907,12 @@ module Py
     if name == "breakpoint"
       return ::BuiltinExtras.builtin_breakpoint(*args)
     end
+    if name == "vars"
+      return ::BuiltinExtras.builtin_vars(*args)
+    end
+    if name == "__import__"
+      return ::BuiltinExtras.do_import(args, kwargs)
+    end
     if name == "dict"
       result = args.empty? ? Py.dict : Py.dict(args[0])
       kwargs.each { |key| result[key] = kwargs[key] }
@@ -15123,5 +15129,78 @@ module BuiltinExtras
 
   def self.builtin_breakpoint(*args)
     raise Py::RuntimeError, "breakpoint() is not available in py2mrb"
+  end
+
+  def self.builtin_vars(*args)
+    if args.empty?
+      raise Py::TypeError, "vars() without arguments is not available in the macro-language profile"
+    end
+    if args.length != 1
+      raise Py::TypeError, "vars() takes at most 1 argument (" + args.length.to_s + " given)"
+    end
+    obj = args[0]
+    if obj.respond_to?(:__dict__)
+      value = obj.__dict__
+      return value if value.is_a?(Py::Dict) || value.is_a?(Hash)
+    end
+    d = Py::Dict.new
+    if obj.is_a?(Module)
+      obj.constants.each do |c|
+        name = c.to_s
+        next if name.start_with?("Py") || name.start_with?("__")
+        begin
+          d[name] = obj.const_get(c)
+        rescue
+        end
+      end
+      return d
+    end
+    obj.instance_variables.each do |iv|
+      name = iv.to_s
+      next if name.start_with?("@__py_deleted_")
+      next if name.start_with?("@__py_")
+      if name.start_with?("@")
+        key = name[1, name.length - 1]
+        next if key.empty?
+        d[key] = obj.instance_variable_get(iv)
+      end
+    end
+    d
+  end
+
+  def self.builtin___import__(*args)
+    do_import(args, nil)
+  end
+
+  def self.do_import(args, kwargs)
+    raise Py::TypeError, "__import__() missing required argument 'name'" if args.nil? || args.empty?
+    name = Py.str(args[0])
+    fromlist = nil
+    if args.length >= 4
+      fromlist = args[3]
+    elsif kwargs.respond_to?(:key?) && kwargs.key?("fromlist")
+      fromlist = kwargs["fromlist"]
+    end
+    level = 0
+    if args.length >= 5
+      level = args[4]
+    elsif kwargs.respond_to?(:key?) && kwargs.key?("level")
+      level = kwargs["level"]
+    end
+    if level.is_a?(Integer) && level > 0
+      raise Py::ImportError, "relative __import__ is not supported in the macro-language profile"
+    end
+    mod = Py.import_module(name)
+    has_from = false
+    if fromlist.is_a?(Array)
+      has_from = !fromlist.empty?
+    elsif fromlist.is_a?(Py::Tuple)
+      has_from = fromlist.length > 0
+    end
+    if !has_from && name.include?(".")
+      top = name.split(".")[0]
+      return Py.import_module(top)
+    end
+    mod
   end
 end

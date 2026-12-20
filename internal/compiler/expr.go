@@ -242,6 +242,10 @@ func builtinMethod(name string) string {
 		return "builtin_help"
 	case "breakpoint":
 		return "builtin_breakpoint"
+	case "vars":
+		return "builtin_vars"
+	case "__import__":
+		return "builtin___import__"
 	default:
 		return name
 	}
@@ -354,7 +358,7 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 	base = s.alloc(2)
 	if name == "super" {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
-	} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" {
+	} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 	} else {
 		c.loadPyModule(s, base)
@@ -728,7 +732,7 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			base := s.alloc(1 + len(args))
 			if name == "super" {
 				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
-			} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" {
+			} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" || name == "vars" || name == "__import__" {
 				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 			} else {
 				c.loadPyModule(s, base)
