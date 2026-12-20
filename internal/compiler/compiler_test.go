@@ -48,6 +48,13 @@ func TestCompileClass(t *testing.T) {
 	}
 }
 
+func TestCompileDottedImports(t *testing.T) {
+	src := "import os.path\nimport unittest.mock as mock\nfrom test.support.os_helper import TESTFN\nprint(os.path.join('a', 'b'), TESTFN)\n"
+	if _, err := compileSource(t, src); err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+}
+
 func TestValidModuleName(t *testing.T) {
 	for _, name := range []string{"demo", "pkg.mod", "_private.mod_2"} {
 		if !ValidModuleName(name) {

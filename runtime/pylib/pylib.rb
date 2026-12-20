@@ -2813,6 +2813,12 @@ module Py
   end
 
   def self.import_from(module_name, attr)
+    if module_name != "" && !attr.empty?
+      begin
+        return import_module(module_name + "." + attr)
+      rescue Py::ImportError
+      end
+    end
     if module_name == "datetime"
       case attr
       when "date" then return PyDate
@@ -11491,6 +11497,10 @@ module Py
   TestSupport = ::TestSupport
   module Test
     Support = ::TestSupport
+
+    def self.support
+      ::TestSupport
+    end
   end
 end
 
@@ -12360,3 +12370,32 @@ end
 
 Py::OrderedDict = PyOrderedDict
 Py::Collections::OrderedDict = PyOrderedDict
+
+module Py
+  def self.import_dotted(name)
+    parts = name.split(".")
+    root = import_module(parts[0])
+    current = root
+    prefix = parts[0]
+    i = 1
+    while i < parts.length
+      prefix = prefix + "." + parts[i]
+      child = import_module(prefix)
+      part = parts[i]
+      if current.is_a?(PyHostBridge::HostModule)
+        begin
+          current.lookup(part)
+        rescue Py::AttributeError
+          current.set_attr(part, child)
+        end
+      elsif current.is_a?(Module)
+        provided = current.respond_to?(part) ||
+          (constant_name?(part) && current.const_defined?(part[0].upcase + part[1, part.length - 1]))
+        current.instance_variable_set(("@" + part).to_sym, child) unless provided
+      end
+      current = child
+      i += 1
+    end
+    root
+  end
+end

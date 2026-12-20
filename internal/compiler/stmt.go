@@ -825,12 +825,32 @@ func (c *Compiler) compileHandlers(s *scope, e *ast.Try, after label, depth, exc
 func (c *Compiler) compileImport(s *scope, e *ast.Import) {
 	for _, alias := range e.Names {
 		parts := strings.Split(alias.Name, ".")
+		if len(parts) > 1 {
+			if _, ok := c.modules[alias.Name]; ok {
+				if alias.AsName != "" {
+					s.aliases[alias.AsName] = alias.Name
+					continue
+				}
+				root := parts[0]
+				if _, ok := c.modules[root]; ok {
+					s.aliases[root] = root
+					continue
+				}
+			}
+			nameReg := s.alloc(1)
+			c.compileStringLiteral(s, nameReg, alias.Name)
+			dst := s.alloc(1)
+			if alias.AsName != "" {
+				c.emitPyCall(s, "import_module", []int{nameReg}, dst)
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: alias.AsName}, dst, false)
+			} else {
+				c.emitPyCall(s, "import_dotted", []int{nameReg}, dst)
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: parts[0]}, dst, false)
+			}
+			continue
+		}
 		module := parts[0]
 		if isStdlibModule(module) {
-			if len(parts) > 1 {
-				c.failNode(e, "dotted standard imports are not implemented yet")
-				return
-			}
 			local := module
 			if alias.AsName != "" {
 				local = alias.AsName
@@ -841,10 +861,6 @@ func (c *Compiler) compileImport(s *scope, e *ast.Import) {
 			c.emitPyCall(s, "import_module", []int{nameReg}, dst)
 			c.assignTarget(s, &ast.Name{Base: alias.Base, Id: local}, dst, false)
 			continue
-		}
-		if len(parts) > 1 && alias.AsName == "" {
-			c.failNode(e, "dotted imports require an alias: import %s as name", alias.Name)
-			return
 		}
 		if target, ok := c.modules[alias.Name]; ok {
 			_ = target
@@ -955,6 +971,23 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 		}
 		c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
 	}
+}
+
+func (c *Compiler) moduleExprTarget(s *scope, expr ast.Expr) *programInfo {
+	switch v := expr.(type) {
+	case *ast.Name:
+		target, ok := s.aliasTarget(v.Id)
+		if ok {
+			return target
+		}
+	case *ast.Attribute:
+		target := c.moduleExprTarget(s, v.Value)
+		if target == nil {
+			return nil
+		}
+		return c.modules[target.Name+"."+v.Attr]
+	}
+	return nil
 }
 
 func (c *Compiler) compileModuleAttr(s *scope, target *programInfo, attr string, dst int) {

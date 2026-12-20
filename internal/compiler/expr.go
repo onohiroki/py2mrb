@@ -603,16 +603,8 @@ func (c *Compiler) compileKeywordCall(s *scope, fn ast.Expr, args []ast.Expr, ke
 			c.compileExpr(s, fn, callee)
 		}
 	case *ast.Attribute:
-		if name, ok := f.Value.(*ast.Name); ok {
-			if target, ok := s.aliasTarget(name.Id); ok {
-				c.compileModuleAttr(s, target, f.Attr, callee)
-			} else {
-				receiver := s.alloc(1)
-				c.compileExpr(s, f.Value, receiver)
-				nameReg := s.alloc(1)
-				c.compileStringLiteral(s, nameReg, f.Attr)
-				c.emitPyCall(s, "getattr", []int{receiver, nameReg}, callee)
-			}
+		if target := c.moduleExprTarget(s, f.Value); target != nil {
+			c.compileModuleAttr(s, target, f.Attr, callee)
 		} else {
 			receiver := s.alloc(1)
 			c.compileExpr(s, f.Value, receiver)
@@ -735,11 +727,9 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 }
 
 func (c *Compiler) compileMethodCall(s *scope, fn *ast.Attribute, args []ast.Expr, dst int) {
-	if name, ok := fn.Value.(*ast.Name); ok {
-		if target, ok := s.aliasTarget(name.Id); ok {
-			c.compileModuleCall(s, target, fn.Attr, args, dst)
-			return
-		}
+	if target := c.moduleExprTarget(s, fn.Value); target != nil {
+		c.compileModuleCall(s, target, fn.Attr, args, dst)
+		return
 	}
 	receiver := s.alloc(1)
 	c.compileExpr(s, fn.Value, receiver)
@@ -777,11 +767,9 @@ func (c *Compiler) compileDynamicCall(s *scope, callee ast.Expr, args []ast.Expr
 }
 
 func (c *Compiler) compileAttribute(s *scope, e *ast.Attribute, dst int) {
-	if name, ok := e.Value.(*ast.Name); ok {
-		if target, ok := s.aliasTarget(name.Id); ok {
-			c.compileModuleAttr(s, target, e.Attr, dst)
-			return
-		}
+	if target := c.moduleExprTarget(s, e.Value); target != nil {
+		c.compileModuleAttr(s, target, e.Attr, dst)
+		return
 	}
 	obj := s.alloc(1)
 	c.compileExpr(s, e.Value, obj)
