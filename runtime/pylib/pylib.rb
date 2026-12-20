@@ -3697,12 +3697,10 @@ module Py
     if !b.is_a?(Module) && b.respond_to?(:__rlshift__) && b.class != a.class
       return b.__rlshift__(a)
     end
-    if a.is_a?(Float) || b.is_a?(Float)
-      raise Py::TypeError, "unsupported operand type(s) for <<: 'float'"
-    end
-    shift = num(b)
-    raise Py::ValueError, "negative shift count" if shift < 0
-    num(a) << shift
+    a_int = a.is_a?(Integer) ? a : (a.equal?(true) ? 1 : a.equal?(false) ? 0 : PyIndexHelper.index(a))
+    b_int = b.is_a?(Integer) ? b : (b.equal?(true) ? 1 : b.equal?(false) ? 0 : PyIndexHelper.index(b))
+    raise Py::ValueError, "negative shift count" if b_int < 0
+    a_int << b_int
   rescue Py::Exception => error
     raise error
   rescue => error
