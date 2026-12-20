@@ -1,0 +1,21 @@
+{
+  "format": "py2mrb-cpython-allowlist/1",
+  "modules": [
+    {
+      "module": "test_colorsys",
+      "status": "pass"
+    },
+    {
+      "module": "test_errno",
+      "status": "pass"
+    },
+    {
+      "module": "test_generator_stop",
+      "status": "pass"
+    },
+    {
+      "module": "test_int_literal",
+      "status": "pass"
+    }
+  ]
+}

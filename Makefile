@@ -6,7 +6,7 @@ GOMRUBY ?= gomruby
 MRUBY ?=
 BINARY ?= bin/py2mrb
 
-.PHONY: build test pylib corpus verify cpython-parse cpython-tests mp-tests fmt vet check clean
+.PHONY: build test pylib corpus verify cpython-parse cpython-tests cpython-allowlist mp-tests fmt vet check clean
 
 build:
 	$(GO) build -o $(BINARY) ./cmd/py2mrb
@@ -34,6 +34,10 @@ cpython-parse:
 # Compile and run the pinned CPython test suite subset on a mruby VM.
 cpython-tests: build pylib
 	./scripts/cpython-tests.sh
+
+# Verify only the curated CPython passing allowlist on a mruby VM.
+cpython-allowlist: build pylib
+	./scripts/cpython-tests.sh --only-allowlist
 
 # Measure the pinned MicroPython tests/basics corpus (CPython-first oracle).
 mp-tests: build pylib

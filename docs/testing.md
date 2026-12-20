@@ -102,20 +102,24 @@ runs on every CI build.
 
 ### Current measured coverage
 
-Baseline measured against CPython **3.13.7** (`Lib/test`, 1,049 parseable
-files), 2026-11-29:
+Baseline measured against CPython **3.13.7** (`Lib/test` top-level
+`test_*.py` set), 2026-12-20:
 
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile as-is | 510 / 1,049 (48.6%) | profile exclusions, async, dotted imports, and remaining stdlib gaps |
-| Tier C unittest run | 3 pass / 162 compiled (391 scanned) | `unittest` and `test.support` shims run tests; 229 files still fail to compile |
+| Compile top-level tests as-is | 197 / 391 (50.4%) | dotted imports supported; profile exclusions, dynamic imports, and remaining gaps |
+| Tier C unittest run | 4 pass, 19 skip, 1 no tests, 173 fail (197 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 4 passing modules |
 
-Import syntax is now accepted broadly: unknown modules compile to a runtime
-`Py.import_module`/`Py.import_from` call and raise `ImportError` at run time.
+Import syntax now covers dotted forms as well: `import a.b` binds the root
+module `a`, `import a.b as c` binds `c`, and submodule attributes and
+`from a.b import name` children resolve through the runtime. Unknown modules
+still compile to a runtime `Py.import_module`/`Py.import_from` call and raise
+`ImportError` at run time. `import *` and dynamic imports remain deferred.
 That raises compile acceptance but is not a behavioral pass rate. CPython test
 modules still need `unittest`, `test.support`, and much more of the standard
-library before Tier C can run them.
+library before Tier C can run them; the expanded shims now cover the modules
+listed under Tier C below.
 
 ### MicroPython test suite
 
@@ -155,6 +159,7 @@ Run the measurements with:
 ```sh
 GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.1.1 MRUBY=mruby make mp-tests
 GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.1.1 MRUBY=mruby make cpython-tests
+GOMRBC=/path/to/gomrbc RBENV_VERSION=mruby-4.1.1 MRUBY=mruby make cpython-allowlist
 ```
 
 This is a preliminary harness: it does not yet implement every
@@ -174,53 +179,60 @@ compiler's syntax diagnostics, including positions.
 ### Tier C — behavioral allowlist (initial implementation)
 
 `scripts/cpython-tests.py` compiles and runs CPython test modules under the
-runtime shims. On CPython 3.13.7 it scans 391 `test_*.py` files, compiles 162,
-and currently passes 3 (`test_int_literal`, `test_errno`, and one other).
-Compilation remains the main blocker; the shims cover:
+runtime shims. On CPython 3.13.7 it scans 391 top-level `test_*.py` files,
+compiles 197, and the allowlist currently verifies 4 passing modules:
+`test_colorsys`, `test_errno`, `test_generator_stop`, and
+`test_int_literal`. The expanded shims cover:
 
 - `unittest`: `TestCase`, assertion methods, `assertRaises` /
-  `assertRaisesRegex`, `setUp`/`tearDown`, and a runner that reports per-method
-  results;
-- `test.support`: capability markers (`cpython_only`, `requires_*`), number
-  helpers, `gc_collect` no-ops where appropriate, and `check_syntax_error`;
-- stub modules for imports that the selected tests only touch incidentally.
+  `assertRaisesRegex`, `setUp`/`tearDown`, `addCleanup`/`doCleanups`,
+  `enterContext`, skip decorators, expected failure handling, and a runner that
+  discovers multiple-inheritance test classes and reports run/skipped counts;
+- `test.support`: capability markers (`cpython_only`, `requires_*`),
+  number helpers, `gc_collect`, `EnvironmentVarGuard`, captured stdout/stderr,
+  `import_helper.import_module` (missing optional modules become
+  `SkipTest`), `import_fresh_module`, big-memory/big-address-space skip
+  decorators, and `check_syntax_error`;
+- standard-module shims: `contextlib`, `textwrap`, `platform`, `copy`,
+  `colorsys`, `collections.abc`, and `__future__`;
+- CPython compatibility helpers: the builtin exception hierarchy, `__class__`,
+  `builtins.__dict__`, generator StopIteration chaining, and `sys.stdout`
+  routing for `print`.
 
 The runner does not modify the test files. It:
 
 1. compiles the test module with py2mrb;
 2. runs the generated standalone `.mrb` on a mruby VM;
-3. counts a zero exit status with a unittest summary as a pass;
-4. reports compile errors and timeouts separately.
+3. classifies the result from the unittest summary: `pass` requires at least
+   one executed test and no failures or errors (some skipped tests are allowed);
+   `skip` covers top-level `SkipTest` and modules where every test was skipped;
+   `no_tests` covers modules that ran zero tests; `fail`, `compile_error`,
+   and `timeout` are reported separately;
+4. validates the curated allowlist (by default
+   `scripts/cpython_allowlist.json` next to the harness).
 
-Manifest entries look like:
-
-```json
-{
-  "module": "test_scope",
-  "class": "ScopeTest",
-  "method": "test_global",
-  "status": "pass"
-}
-```
+The allowlist is module-level today:
 
 ```json
 {
-  "module": "test_generators",
-  "class": "GeneratorTest",
-  "method": "test_send",
-  "status": "skip",
-  "reason": "generator.send is deferred"
+  "format": "py2mrb-cpython-allowlist/1",
+  "modules": [
+    {"module": "test_colorsys", "status": "pass"},
+    {"module": "test_errno", "status": "pass"},
+    {"module": "test_generator_stop", "status": "pass"},
+    {"module": "test_int_literal", "status": "pass"}
+  ]
 }
 ```
 
-Initial candidates for the allowlist are modules whose core behavior is close
-to the supported subset: `test_scope`, `test_tuple`, `test_bool` (methods that
-do not use `eval`), `test_list` (methods that do not use pickle or CPython
-internals), `test_iter`, and selected `test_generators` methods. Coverage grows
-as the runtime and standard-library subset grow.
+Pass `--allowlist FILE` to point at another manifest, `--only-allowlist` to
+run just the allowlisted modules, or `make cpython-allowlist` for the fast
+allowlist gate. `--no-allowlist` disables validation. The harness still scans
+the whole top-level CPython test set for measurement; method-level skip
+accounting remains future work.
 
 The runner is deliberately not a claim that the CPython suite passes. The
-manifest is the claim, and every skipped method has a reason.
+allowlist and the reported skip/fail counts are the claim.
 
 ## Corpus format
 
