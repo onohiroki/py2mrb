@@ -15986,56 +15986,75 @@ module EnumModule
   end
 end
 
-class Py::Tuple
-  def __mul__(other)
-    Py.mul(self, other)
+class Array
+  unless method_defined?(:__py2mrb_amul)
+    alias __py2mrb_amul *
+    def *(other)
+      unless other.is_a?(Integer)
+        begin
+          other = ::PyIndexHelper.index(other)
+        rescue
+        end
+      end
+      __py2mrb_amul(other)
+    end
   end
+
   def __rmul__(other)
-    Py.mul(other, self)
+    self * other
   end
-  def __getitem__(index)
-    Py.getitem(self, index)
+end
+
+class Py::Tuple
+  def __rmul__(other)
+    self * other
   end
 end
 
 class Py::Bytes
-  def __mul__(other)
-    Py.mul(self, other)
-  end
   def __rmul__(other)
-    Py.mul(other, self)
-  end
-  def __getitem__(index)
-    Py.getitem(self, index)
+    self * other
   end
 end
 
 class Py::ByteArray
-  def __mul__(other)
-    Py.mul(self, other)
-  end
   def __rmul__(other)
-    Py.mul(other, self)
-  end
-  def __getitem__(index)
-    Py.getitem(self, index)
-  end
-end
-
-class Array
-  def __mul__(other)
-    Py.mul(self, other)
-  end
-  def __rmul__(other)
-    Py.mul(other, self)
+    self * other
   end
 end
 
 class String
-  def __mul__(other)
-    Py.mul(self, other)
+  unless method_defined?(:__py2mrb_smul)
+    alias __py2mrb_smul *
+    def *(other)
+      unless other.is_a?(Integer)
+        begin
+          other = ::PyIndexHelper.index(other)
+        rescue
+        end
+      end
+      __py2mrb_smul(other)
+    end
   end
+
+  unless method_defined?(:__py2mrb_sget)
+    alias __py2mrb_sget []
+    def [](arg, *rest)
+      if rest.empty? && !arg.is_a?(Integer) && !arg.is_a?(Range) && !arg.is_a?(String)
+        begin
+          arg = ::PyIndexHelper.index(arg)
+        rescue
+        end
+      end
+      if rest.empty?
+        __py2mrb_sget(arg)
+      else
+        __py2mrb_sget(arg, *rest)
+      end
+    end
+  end
+
   def __rmul__(other)
-    Py.mul(other, self)
+    self * other
   end
 end
