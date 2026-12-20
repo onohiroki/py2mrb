@@ -3504,23 +3504,13 @@ module Py
     raise Py::TypeError, "pow() 3rd argument not allowed unless all arguments are integers" unless base.is_a?(Integer) && exponent.is_a?(Integer) && modulus.is_a?(Integer)
     raise Py::ValueError, "pow() 3rd argument cannot be 0" if modulus == 0
     if exponent < 0
-      raise Py::ValueError, "base is not invertible" if base.gcd(modulus) != 1
-      inverse = 1
-      candidate = 1
-      while candidate < modulus.abs
-        if (base * candidate) % modulus == 1
-          inverse = candidate
-          break
-        end
-        candidate += 1
-      end
-      base = inverse
+      base = PyPowHelper.pow_mod_inv(base, modulus)
       exponent = -exponent
     end
     result = 1 % modulus
     factor = base % modulus
     while exponent > 0
-      result = (result * factor) % modulus if exponent % 2 == 1
+      result = (result * factor) % modulus if (exponent % 2) == 1
       factor = (factor * factor) % modulus
       exponent = exponent / 2
     end
@@ -15288,6 +15278,28 @@ module BuiltinExtras
 end
 
 
+
+module PyPowHelper
+  def self.pow_mod_inv(base, modulus)
+    a = base % modulus
+    t = 0
+    new_t = 1
+    r = modulus
+    new_r = a
+    while new_r != 0
+      q = r / new_r
+      tmp = new_t
+      new_t = t - q * new_t
+      t = tmp
+      tmp = new_r
+      new_r = r - q * new_r
+      r = tmp
+    end
+    raise Py::ValueError, "base is not invertible for the given modulus" if r != 1 && r != -1
+    t = -t if r == -1
+    t % modulus
+  end
+end
 module PyComplexOps
   def self.to_c(v)
     return v if v.is_a?(PyComplex)
