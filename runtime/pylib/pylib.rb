@@ -4652,6 +4652,13 @@ module Py
       if index.is_a?(Py::Slice)
         return slice_range(value, index)
       end
+      unless index.is_a?(Integer)
+        begin
+          index = ::PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "range indices must be integers or slices"
+        end
+      end
       length = value.length
       real = index
       real += length if real < 0
