@@ -98,7 +98,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		}
 		s.emit(bytecode.OpRETURN, uint32(dst))
 	case *ast.FunctionDef:
-		c.compileFunctionDef(s, st, false)
+		c.compileFunctionDef(s, st, s.kind == scopeClass)
 	case *ast.ClassDef:
 		c.compileClassDef(s, st)
 	case *ast.Global:
@@ -330,28 +330,62 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 }
 
 func (c *Compiler) assignSequence(s *scope, targets []ast.Expr, value int) {
-	for _, target := range targets {
+	starIndex := -1
+	for i, target := range targets {
 		if _, ok := target.(*ast.Starred); ok {
-			c.failNode(target, "starred assignment is not implemented yet")
-			return
+			if starIndex >= 0 {
+				c.failNode(target, "multiple starred expressions in assignment")
+				return
+			}
+			starIndex = i
 		}
 	}
 	sequence := s.alloc(1)
 	c.emitPyCall(s, "list", []int{value}, sequence)
 	length := s.alloc(1)
 	c.emitPyCall(s, "len", []int{sequence}, length)
-	pair := s.alloc(2)
-	c.compileInteger(s, pair, int64(len(targets)))
-	s.emitMove(pair+1, length)
-	s.emit(bytecode.OpEQ, uint32(pair))
-	ok := s.asm.newLabel()
-	s.asm.jmpIf(bytecode.OpJMPIF, pair, ok)
-	c.emitRaise(s, "ValueError", "not enough values to unpack")
-	s.asm.bind(ok)
-	for i, target := range targets {
+	if starIndex < 0 {
+		pair := s.alloc(2)
+		c.compileInteger(s, pair, int64(len(targets)))
+		s.emitMove(pair+1, length)
+		s.emit(bytecode.OpEQ, uint32(pair))
+		ok := s.asm.newLabel()
+		s.asm.jmpIf(bytecode.OpJMPIF, pair, ok)
+		c.emitRaise(s, "ValueError", "not enough values to unpack")
+		s.asm.bind(ok)
+		for i, target := range targets {
+			item := s.alloc(1)
+			c.emitPyCall(s, "getitem", []int{sequence, c.intReg(s, int64(i))}, item)
+			c.assignTarget(s, target, item, false)
+		}
+		return
+	}
+	before := starIndex
+	after := len(targets) - starIndex - 1
+	enough := s.asm.newLabel()
+	if before+after > 0 {
+		minimum := c.intReg(s, int64(before+after))
+		pair := s.alloc(2)
+		s.emitMove(pair, length)
+		s.emitMove(pair+1, minimum)
+		s.emit(bytecode.OpGE, uint32(pair))
+		s.asm.jmpIf(bytecode.OpJMPIF, pair, enough)
+		c.emitRaise(s, "ValueError", "not enough values to unpack")
+		s.asm.bind(enough)
+	}
+	for i := 0; i < before; i++ {
 		item := s.alloc(1)
 		c.emitPyCall(s, "getitem", []int{sequence, c.intReg(s, int64(i))}, item)
-		c.assignTarget(s, target, item, false)
+		c.assignTarget(s, targets[i], item, false)
+	}
+	starTarget := targets[starIndex].(*ast.Starred).Value
+	part := s.alloc(1)
+	c.emitModuleCall(s, "PyLiteralHelper", "star_slice", []int{sequence, c.intReg(s, int64(before)), c.intReg(s, int64(after))}, part)
+	c.assignTarget(s, starTarget, part, false)
+	for j := 0; j < after; j++ {
+		item := s.alloc(1)
+		c.emitModuleCall(s, "PyLiteralHelper", "from_end", []int{sequence, c.intReg(s, int64(after-j))}, item)
+		c.assignTarget(s, targets[starIndex+1+j], item, false)
 	}
 }
 
@@ -929,8 +963,19 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 		c.compileStringLiteral(s, moduleReg, e.Module)
 		for _, alias := range e.Names {
 			if alias.Name == "*" {
-				c.failNode(e, "import * is not implemented yet")
-				return
+				exports, ok := stdlibStarExports(e.Module)
+				if !ok {
+					c.failNode(e, "import * is not implemented yet")
+					return
+				}
+				for _, export := range exports {
+					nameReg := s.alloc(1)
+					c.compileStringLiteral(s, nameReg, export)
+					dst := s.alloc(1)
+					c.emitPyCall(s, "import_from", []int{moduleReg, nameReg}, dst)
+					c.assignTarget(s, &ast.Name{Base: alias.Base, Id: export}, dst, false)
+				}
+				continue
 			}
 			name := alias.Name
 			if alias.AsName != "" {
@@ -946,8 +991,26 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 	}
 	for _, alias := range e.Names {
 		if alias.Name == "*" {
-			c.failNode(e, "import * is not implemented yet")
-			return
+			for name := range target.funcs {
+				dst := s.alloc(1)
+				selfReg := s.alloc(1)
+				s.emit(bytecode.OpLOADSELF, uint32(selfReg))
+				nameReg := s.alloc(1)
+				c.compileStringLiteral(s, nameReg, target.funcName(name))
+				c.emitPyCall(s, "getmethod", []int{selfReg, nameReg}, dst)
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
+			}
+			for name := range target.classes {
+				dst := s.alloc(1)
+				s.emit(bytecode.OpGETCONST, uint32(dst), s.sym(target.className(name)))
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
+			}
+			for name := range target.globals {
+				dst := s.alloc(1)
+				s.emit(bytecode.OpGETGV, uint32(dst), s.sym(target.globalName(name)))
+				c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
+			}
+			continue
 		}
 		name := alias.Name
 		if alias.AsName != "" {
@@ -971,6 +1034,29 @@ func (c *Compiler) compileImportFrom(s *scope, e *ast.ImportFrom) {
 		}
 		c.assignTarget(s, &ast.Name{Base: alias.Base, Id: name}, dst, false)
 	}
+}
+
+func stdlibStarExports(module string) ([]string, bool) {
+	switch module {
+	case "sys":
+		return []string{"argv", "exit", "intern", "stdout", "stderr", "stdin", "maxsize",
+			"implementation", "version", "version_info", "platform", "byteorder", "path",
+			"print_exception", "settrace", "setprofile"}, true
+	case "itertools":
+		return []string{"chain", "combinations", "count", "dropwhile", "islice",
+			"permutations", "product", "repeat", "starmap", "takewhile", "zip_longest"}, true
+	case "contextlib":
+		return []string{"AbstractContextManager", "AbstractAsyncContextManager", "ExitStack",
+			"contextmanager", "closing", "nullcontext", "redirect_stderr", "redirect_stdout",
+			"suppress"}, true
+	case "collections.abc":
+		return []string{"Hashable", "Iterable", "Iterator", "Reversible", "Generator",
+			"Sized", "Container", "Collection", "Callable", "Set", "MutableSet", "Mapping",
+			"MutableMapping", "MappingView", "KeysView", "ItemsView", "ValuesView",
+			"Sequence", "MutableSequence", "ByteString", "Awaitable", "Coroutine",
+			"AsyncIterable", "AsyncIterator", "AsyncGenerator", "Buffer"}, true
+	}
+	return nil, false
 }
 
 func (c *Compiler) moduleExprTarget(s *scope, expr ast.Expr) *programInfo {

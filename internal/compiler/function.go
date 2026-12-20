@@ -668,7 +668,7 @@ func (c *Compiler) compileClassDef(parent *scope, def *ast.ClassDef) {
 	if len(def.DecoratorList) > 0 {
 		c.applyDecorators(parent, def.DecoratorList, base)
 	}
-	if parent.kind == scopeMethod {
+	if parent.kind == scopeMethod || parent.kind == scopeClass {
 		c.assignTarget(parent, &ast.Name{Base: def.Base, Id: def.Name}, base, false)
 	} else {
 		parent.emit(bytecode.OpSETGV, uint32(base), parent.sym(parent.globalName(def.Name)))
@@ -717,23 +717,13 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 				value := s.alloc(1)
 				c.compileExpr(s, st.Value, value)
 				for _, target := range st.Targets {
-					name, ok := target.(*ast.Name)
-					if !ok {
-						c.failNode(target, "unsupported class attribute target %T", target)
-						return
-					}
-					s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
+					c.assignTarget(s, target, value, false)
 				}
 			case *ast.AnnAssign:
 				if st.Value != nil {
-					name, ok := st.Target.(*ast.Name)
-					if !ok {
-						c.failNode(st.Target, "unsupported class attribute target %T", st.Target)
-						return
-					}
 					value := s.alloc(1)
 					c.compileExpr(s, st.Value, value)
-					s.emit(bytecode.OpSETIV, uint32(value), s.sym("@"+name.Id))
+					c.assignTarget(s, st.Target, value, false)
 				}
 			case *ast.Pass:
 			case *ast.ExprStmt:
@@ -741,8 +731,7 @@ func (c *Compiler) compileClassBody(parent *scope, def *ast.ClassDef) *bytecode.
 					c.compileStmt(s, stmt)
 				}
 			default:
-				c.failNode(stmt, "class body statement %T is not implemented yet", stmt)
-				return
+				c.compileStmt(s, stmt)
 			}
 		}()
 		if c.err != nil {

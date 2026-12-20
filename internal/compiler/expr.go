@@ -824,12 +824,34 @@ func (c *Compiler) compileList(s *scope, elts []ast.Expr, dst int) {
 		s.emit(bytecode.OpARRAY, uint32(dst), 0)
 		return
 	}
+	hasStarred := false
+	for _, elt := range elts {
+		if _, ok := elt.(*ast.Starred); ok {
+			hasStarred = true
+			break
+		}
+	}
+	if hasStarred {
+		result := s.alloc(1)
+		s.emit(bytecode.OpARRAY, uint32(result), 0)
+		for _, elt := range elts {
+			if starred, ok := elt.(*ast.Starred); ok {
+				value := s.alloc(1)
+				c.compileExpr(s, starred.Value, value)
+				out := s.alloc(1)
+				c.emitModuleCall(s, "PyLiteralHelper", "extend_array", []int{result, value}, out)
+			} else {
+				value := s.alloc(1)
+				c.compileExpr(s, elt, value)
+				out := s.alloc(1)
+				c.emitModuleCall(s, "PyLiteralHelper", "append", []int{result, value}, out)
+			}
+		}
+		s.emitMove(dst, result)
+		return
+	}
 	base := s.alloc(len(elts))
 	for i, elt := range elts {
-		if _, ok := elt.(*ast.Starred); ok {
-			c.failNode(elt, "starred displays are not implemented yet")
-			return
-		}
 		c.compileExpr(s, elt, base+i)
 	}
 	s.emit(bytecode.OpARRAY, uint32(base), uint32(len(elts)))
@@ -843,12 +865,37 @@ func (c *Compiler) compileDict(s *scope, e *ast.Dict, dst int) {
 		c.emitPyCall(s, "dict", []int{dst}, dst)
 		return
 	}
+	hasUnpack := false
+	for _, key := range e.Keys {
+		if key == nil {
+			hasUnpack = true
+			break
+		}
+	}
+	if hasUnpack {
+		result := s.alloc(1)
+		s.emit(bytecode.OpHASH, uint32(result), 0)
+		c.emitPyCall(s, "dict", []int{result}, result)
+		for i := 0; i < n; i++ {
+			if e.Keys[i] == nil {
+				source := s.alloc(1)
+				c.compileExpr(s, e.Values[i], source)
+				out := s.alloc(1)
+				c.emitModuleCall(s, "PyLiteralHelper", "dict_merge", []int{result, source}, out)
+			} else {
+				key := s.alloc(1)
+				value := s.alloc(1)
+				c.compileExpr(s, e.Keys[i], key)
+				c.compileExpr(s, e.Values[i], value)
+				out := s.alloc(1)
+				c.emitModuleCall(s, "PyLiteralHelper", "dict_set", []int{result, key, value}, out)
+			}
+		}
+		s.emitMove(dst, result)
+		return
+	}
 	base := s.alloc(2 * n)
 	for i := 0; i < n; i++ {
-		if e.Keys[i] == nil {
-			c.failNode(e, "dict unpacking is not implemented yet")
-			return
-		}
 		c.compileExpr(s, e.Keys[i], base+2*i)
 		c.compileExpr(s, e.Values[i], base+2*i+1)
 	}

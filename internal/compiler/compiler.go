@@ -380,13 +380,20 @@ var unavailableNames = map[string]bool{
 }
 
 var exceptionNames = map[string]bool{
-	"BaseException": true, "Exception": true, "ArithmeticError": true,
-	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
-	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
-	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
-	"EOFError": true, "LookupError": true, "SyntaxError": true,
-	"IndentationError": true,
+	"BaseException": true, "BaseExceptionGroup": true, "GeneratorExit": true, "KeyboardInterrupt": true, "SystemExit": true,
+	"Exception": true, "ExceptionGroup": true, "ArithmeticError": true, "FloatingPointError": true, "OverflowError": true,
+	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true, "BufferError": true, "EOFError": true,
+	"ImportError": true, "ModuleNotFoundError": true, "LookupError": true, "IndexError": true, "KeyError": true,
+	"MemoryError": true, "NameError": true, "UnboundLocalError": true, "OSError": true, "BlockingIOError": true,
+	"ChildProcessError": true, "ConnectionError": true, "BrokenPipeError": true, "ConnectionAbortedError": true, "ConnectionRefusedError": true,
+	"ConnectionResetError": true, "FileExistsError": true, "FileNotFoundError": true, "InterruptedError": true, "IsADirectoryError": true,
+	"NotADirectoryError": true, "PermissionError": true, "ProcessLookupError": true, "TimeoutError": true, "ReferenceError": true,
+	"RuntimeError": true, "NotImplementedError": true, "PythonFinalizationError": true, "RecursionError": true, "StopAsyncIteration": true,
+	"StopIteration": true, "SyntaxError": true, "IndentationError": true, "TabError": true, "SystemError": true,
+	"TypeError": true, "ValueError": true, "UnicodeError": true, "UnicodeDecodeError": true, "UnicodeEncodeError": true,
+	"UnicodeTranslateError": true, "Warning": true, "BytesWarning": true, "DeprecationWarning": true, "EncodingWarning": true,
+	"FutureWarning": true, "ImportWarning": true, "PendingDeprecationWarning": true, "ResourceWarning": true, "RuntimeWarning": true,
+	"SyntaxWarning": true, "UnicodeWarning": true, "UserWarning": true,
 }
 
 var builtins = map[string]bool{
@@ -404,13 +411,20 @@ var builtins = map[string]bool{
 	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
 	"zip":           true,
 	"super":         true,
-	"BaseException": true, "Exception": true, "ArithmeticError": true,
-	"ZeroDivisionError": true, "OverflowError": true, "FloatingPointError": true, "MemoryError": true, "RecursionError": true, "SystemExit": true, "KeyboardInterrupt": true, "AssertionError": true, "AttributeError": true,
-	"IndexError": true, "KeyError": true, "ImportError": true, "NameError": true,
-	"NotImplementedError": true, "OSError": true, "RuntimeError": true,
-	"StopIteration": true, "GeneratorExit": true, "TypeError": true, "ValueError": true, "UnicodeError": true,
-	"EOFError": true, "LookupError": true, "SyntaxError": true,
-	"IndentationError": true,
+	"BaseException": true, "BaseExceptionGroup": true, "GeneratorExit": true, "KeyboardInterrupt": true, "SystemExit": true,
+	"Exception": true, "ExceptionGroup": true, "ArithmeticError": true, "FloatingPointError": true, "OverflowError": true,
+	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true, "BufferError": true, "EOFError": true,
+	"ImportError": true, "ModuleNotFoundError": true, "LookupError": true, "IndexError": true, "KeyError": true,
+	"MemoryError": true, "NameError": true, "UnboundLocalError": true, "OSError": true, "BlockingIOError": true,
+	"ChildProcessError": true, "ConnectionError": true, "BrokenPipeError": true, "ConnectionAbortedError": true, "ConnectionRefusedError": true,
+	"ConnectionResetError": true, "FileExistsError": true, "FileNotFoundError": true, "InterruptedError": true, "IsADirectoryError": true,
+	"NotADirectoryError": true, "PermissionError": true, "ProcessLookupError": true, "TimeoutError": true, "ReferenceError": true,
+	"RuntimeError": true, "NotImplementedError": true, "PythonFinalizationError": true, "RecursionError": true, "StopAsyncIteration": true,
+	"StopIteration": true, "SyntaxError": true, "IndentationError": true, "TabError": true, "SystemError": true,
+	"TypeError": true, "ValueError": true, "UnicodeError": true, "UnicodeDecodeError": true, "UnicodeEncodeError": true,
+	"UnicodeTranslateError": true, "Warning": true, "BytesWarning": true, "DeprecationWarning": true, "EncodingWarning": true,
+	"FutureWarning": true, "ImportWarning": true, "PendingDeprecationWarning": true, "ResourceWarning": true, "RuntimeWarning": true,
+	"SyntaxWarning": true, "UnicodeWarning": true, "UserWarning": true,
 }
 
 var rubyKeywords = map[string]bool{
