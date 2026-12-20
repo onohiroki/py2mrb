@@ -2842,6 +2842,10 @@ module Py
       ::PickleModule
     when "pathlib"
       ::PathlibModule
+    when "importlib"
+      ::ImportlibModule
+    when "fnmatch"
+      ::FnmatchModule
     when "collections.abc"
       ::CollectionsAbcModule
     when "builtins"
@@ -11633,6 +11637,40 @@ module Operator
 end
 
 module TestSupport
+  class AlwaysEq
+    def ==(other); true; end
+    def !=(other); false; end
+    def <(other); false; end
+    def <=(other); true; end
+    def >(other); false; end
+    def >=(other); true; end
+  end
+  class NeverEq
+    def ==(other); false; end
+    def !=(other); true; end
+    def <(other); false; end
+    def <=(other); false; end
+    def >(other); false; end
+    def >=(other); false; end
+  end
+  class Largest
+    def <(other); false; end
+    def <=(other); other.is_a?(Largest); end
+    def >(other); !other.is_a?(Largest); end
+    def >=(other); true; end
+    def ==(other); other.is_a?(Largest); end
+  end
+  class Smallest
+    def >(other); false; end
+    def >=(other); other.is_a?(Smallest); end
+    def <(other); !other.is_a?(Smallest); end
+    def <=(other); true; end
+    def ==(other); other.is_a?(Smallest); end
+  end
+  ALWAYS_EQ = AlwaysEq.new
+  NEVER_EQ = NeverEq.new
+  LARGEST = Largest.new
+  SMALLEST = Smallest.new
   def self.gc_collect
     GC.start
     nil
@@ -15487,5 +15525,97 @@ class PyComplex
     end
     sign = (i >= 0.0 || (i.is_a?(Float) && i.nan?)) ? "+" : ""
     "(" + Py.float_str(r) + sign + Py.float_str(i) + "j)"
+  end
+end
+
+module ImportlibModule
+  def self.import_module(name, package = nil)
+    Py.import_module(Py.str(name))
+  end
+
+  def self.reload(module_obj)
+    module_obj
+  end
+
+  def self.invalidate_caches
+    nil
+  end
+end
+
+module FnmatchModule
+  def self.fnmatch(name, pat)
+    fnmatchcase(name, pat)
+  end
+
+  def self.fnmatchcase(name, pat)
+    n = Py.str(name)
+    p = Py.str(pat)
+    _match(n, p, 0, 0)
+  end
+
+  def self._match(name, pat, ni, pi)
+    while ni < name.length
+      if pi < pat.length && (pat[pi] == "?" || pat[pi] == name[pi].to_s && false)
+        # handled below
+      end
+      if pi < pat.length && pat[pi] == "*"
+        # skip consecutive *
+        while pi < pat.length && pat[pi] == "*"
+          pi += 1
+        end
+        return true if pi == pat.length
+        while ni <= name.length
+          return true if _match(name, pat, ni, pi)
+          ni += 1
+        end
+        return false
+      elsif pi < pat.length && pat[pi] == "?"
+        ni += 1
+        pi += 1
+      elsif pi < pat.length && pat[pi] == "["
+        j = pi + 1
+        negate = false
+        if j < pat.length && (pat[j] == "!" || pat[j] == "^")
+          negate = true
+          j += 1
+        end
+        matched = false
+        if j < pat.length && pat[j] == "]"
+          j += 1
+        end
+        while j < pat.length && pat[j] != "]"
+          c1 = pat[j]
+          if j + 2 < pat.length && pat[j + 1] == "-"
+            c2 = pat[j + 2]
+            if name[ni] >= c1 && name[ni] <= c2
+              matched = true
+            end
+            j += 3
+          else
+            matched = true if name[ni] == c1
+            j += 1
+          end
+        end
+        return false if j >= pat.length
+        ok = negate ? !matched : matched
+        return false unless ok
+        ni += 1
+        pi = j + 1
+      elsif pi < pat.length && pat[pi] == name[ni]
+        ni += 1
+        pi += 1
+      else
+        return false
+      end
+    end
+    while pi < pat.length && pat[pi] == "*"
+      pi += 1
+    end
+    pi == pat.length
+  end
+
+  def self.filter(names, pat)
+    arr = names.is_a?(Array) ? names : Py.to_array(names)
+    arr.select { |n| fnmatch(n, pat) }
   end
 end
