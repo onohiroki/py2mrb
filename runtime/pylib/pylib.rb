@@ -2197,6 +2197,14 @@ module Py
     def inspect
       to_s
     end
+
+    def include?(item)
+      @items.any? { |value| value.equal?(item) || Py.truthy(Py.eq(value, item)) }
+    end
+
+    def __contains__(item)
+      include?(item)
+    end
   end
 
   module Collections
