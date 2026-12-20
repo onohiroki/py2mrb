@@ -3674,10 +3674,7 @@ module Py
     if custom_method?(a, "__invert__")
       return a.send("__invert__")
     end
-    unless a.is_a?(Integer)
-      raise Py::TypeError, "bad operand type for unary ~: '" + class_name(a.class) + "'"
-    end
-    value = num(a)
+    value = a.is_a?(Integer) ? a : (a.equal?(true) ? 1 : a.equal?(false) ? 0 : PyIndexHelper.index(a))
     return -value - 1 if value.is_a?(Integer)
     ~value
   rescue Py::Exception => error
@@ -3732,12 +3729,10 @@ module Py
     if !b.is_a?(Module) && b.respond_to?(:__rrshift__) && b.class != a.class
       return b.__rrshift__(a)
     end
-    if a.is_a?(Float) || b.is_a?(Float)
-      raise Py::TypeError, "unsupported operand type(s) for >>: 'float'"
-    end
-    shift = num(b)
-    raise Py::ValueError, "negative shift count" if shift < 0
-    num(a) / (1 << shift)
+    a_int = a.is_a?(Integer) ? a : (a.equal?(true) ? 1 : a.equal?(false) ? 0 : PyIndexHelper.index(a))
+    b_int = b.is_a?(Integer) ? b : (b.equal?(true) ? 1 : b.equal?(false) ? 0 : PyIndexHelper.index(b))
+    raise Py::ValueError, "negative shift count" if b_int < 0
+    a_int / (1 << b_int)
   rescue Py::Exception => error
     raise error
   rescue => error
@@ -3755,8 +3750,8 @@ module Py
   end
 
   def self.python_bitop(a, b, operator)
-    left = num(a)
-    right = num(b)
+    left = a.is_a?(Integer) ? a : (a.equal?(true) ? 1 : a.equal?(false) ? 0 : PyIndexHelper.index(a))
+    right = b.is_a?(Integer) ? b : (b.equal?(true) ? 1 : b.equal?(false) ? 0 : PyIndexHelper.index(b))
     unless left.is_a?(Integer) && right.is_a?(Integer)
       raise Py::TypeError, "unsupported operand type(s)"
     end
