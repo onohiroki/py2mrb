@@ -15715,6 +15715,35 @@ class Array
   def __imul__(other)
     Py.imul(self, other)
   end
+
+  unless method_defined?(:__py2mrb_aget)
+    alias __py2mrb_aget []
+    alias __py2mrb_aset []=
+
+    def [](arg, *rest)
+      if rest.empty? && !arg.is_a?(Integer) && !arg.is_a?(Range)
+        begin
+          arg = PyIndexHelper.index(arg)
+        rescue
+        end
+      end
+      if rest.empty?
+        __py2mrb_aget(arg)
+      else
+        __py2mrb_aget(arg, *rest)
+      end
+    end
+
+    def []=(arg, *rest)
+      if rest.length == 1 && !arg.is_a?(Integer) && !arg.is_a?(Range)
+        begin
+          arg = PyIndexHelper.index(arg)
+        rescue
+        end
+      end
+      __py2mrb_aset(arg, *rest)
+    end
+  end
 end
 
 class TrueClass
