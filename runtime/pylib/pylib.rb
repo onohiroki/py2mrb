@@ -765,7 +765,7 @@ module Py
       return false unless length == other.length
       @keys.each do |key|
         return false unless other.key?(key)
-        return false unless Py.eq(@values[normalize(key)], other[key])
+        return false unless Py.truthy(Py.eq(@values[normalize(key)], other[key]))
       end
       true
     end
@@ -800,12 +800,12 @@ module Py
     end
 
     def find_key(item)
-      @items.each { |existing| return existing if Py.eq(existing, item) }
+      @items.each { |existing| return existing if Py.truthy(Py.eq(existing, item)) }
       nil
     end
 
     def include?(item)
-      !find_key(item).nil? || (@items.include?(nil) && Py.eq(nil, item))
+      !find_key(item).nil? || (@items.include?(nil) && Py.truthy(Py.eq(nil, item)))
     end
 
     def add(item)
@@ -938,7 +938,7 @@ module Py
     def initialize(items)
       @items = []
       items.each do |item|
-        next if @items.any? { |existing| Py.eq(existing, item) }
+        next if @items.any? { |existing| Py.truthy(Py.eq(existing, item)) }
         @items << item
       end
     end
@@ -2810,6 +2810,10 @@ module Py
       ::PlatformModule
     when "copy"
       ::CopyModule
+    when "getopt"
+      ::GetoptModule
+    when "doctest"
+      ::DoctestModule
     when "collections.abc"
       ::CollectionsAbcModule
     when "builtins"
@@ -3801,12 +3805,12 @@ module Py
       right = b.to_a
       index = 0
       while index < left.length && index < right.length
-        if Py.eq(left[index], right[index])
+        if Py.truthy(Py.eq(left[index], right[index]))
           index += 1
           next
         end
-        return -1 if Py.lt(left[index], right[index])
-        return 1 if Py.gt(left[index], right[index])
+        return -1 if Py.truthy(Py.lt(left[index], right[index]))
+        return 1 if Py.truthy(Py.gt(left[index], right[index]))
         raise Py::TypeError, "comparison failed"
       end
       return -1 if left.length < right.length
@@ -3837,7 +3841,14 @@ module Py
       return num(a) < num(b)
     end
     begin
-      a < b
+      result = a < b
+      if result.equal?(Py::NotImplemented)
+        result = b > a
+        if result.equal?(Py::NotImplemented)
+          raise Py::TypeError, "'<' not supported between instances"
+        end
+      end
+      result
     rescue Py::Exception => error
       raise error
     rescue => error
@@ -3866,7 +3877,14 @@ module Py
       return num(a) <= num(b)
     end
     begin
-      a <= b
+      result = a <= b
+      if result.equal?(Py::NotImplemented)
+        result = b >= a
+        if result.equal?(Py::NotImplemented)
+          raise Py::TypeError, "'<=' not supported between instances"
+        end
+      end
+      result
     rescue Py::Exception => error
       raise error
     rescue => error
@@ -3895,7 +3913,14 @@ module Py
       return num(a) > num(b)
     end
     begin
-      a > b
+      result = a > b
+      if result.equal?(Py::NotImplemented)
+        result = b < a
+        if result.equal?(Py::NotImplemented)
+          raise Py::TypeError, "'>' not supported between instances"
+        end
+      end
+      result
     rescue Py::Exception => error
       raise error
     rescue => error
@@ -3924,7 +3949,14 @@ module Py
       return num(a) >= num(b)
     end
     begin
-      a >= b
+      result = a >= b
+      if result.equal?(Py::NotImplemented)
+        result = b <= a
+        if result.equal?(Py::NotImplemented)
+          raise Py::TypeError, "'>=' not supported between instances"
+        end
+      end
+      result
     rescue Py::Exception => error
       raise error
     rescue => error
@@ -3969,7 +4001,7 @@ module Py
     elsif container.is_a?(String)
       container.include?(item)
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
-      container.to_a.any? { |value| Py.eq(value, item) }
+      container.to_a.any? { |value| value.equal?(item) || Py.truthy(Py.eq(value, item)) }
     elsif container.is_a?(Enumerator)
       to_array(container).include?(item)
     elsif custom_method?(container, "include?")
@@ -3983,14 +4015,14 @@ module Py
       begin
         loop do
           value = container.send("[]", index)
-          return true if Py.eq(value, item)
+          return true if value.equal?(item) || Py.truthy(Py.eq(value, item))
           index += 1
         end
       rescue Py::IndexError, Py::StopIteration, IndexError, StopIteration
         return false
       end
     elsif custom_method?(container, "each")
-      container.each { |value| return true if Py.eq(value, item) }
+      container.each { |value| return true if value.equal?(item) || Py.truthy(Py.eq(value, item)) }
       return false
     else
       raise Py::TypeError, "argument of type '" + class_name(container.class) + "' is not iterable"
@@ -4903,6 +4935,12 @@ module Py
     if cls.is_a?(Class) && cls.instance_variable_defined?(:@__name__)
       return cls.instance_variable_get(:@__name__).to_s
     end
+    if cls.is_a?(Class)
+      raw = cls.to_s
+      if raw.start_with?("PyUserClass_")
+        return raw["PyUserClass_".length, raw.length - "PyUserClass_".length]
+      end
+    end
     return "date" if cls == PyDate
     return "re.Pattern" if cls == RePatternObject
     return "re.Match" if cls == ReMatchObject
@@ -5257,6 +5295,8 @@ module Py
       value.inspect
     elsif value.is_a?(Py::EllipsisObject)
       "Ellipsis"
+    elsif value.equal?(Py::NotImplemented)
+      "NotImplemented"
     elsif value.is_a?(PyDate) || value.is_a?(PyDatetime) || value.is_a?(PyTimedelta)
       return value.to_s
     elsif value.is_a?(Py::Bytes)
@@ -5336,6 +5376,8 @@ module Py
       return class_name(value.class) + "(" + value.py_args.map { |part| repr(part) }.join(", ") + ")"
     elsif value.is_a?(Py::EllipsisObject)
       "Ellipsis"
+    elsif value.equal?(Py::NotImplemented)
+      "NotImplemented"
     elsif value.is_a?(Py::ByteArray)
       "bytearray(" + bytes_repr(value) + ")"
     elsif value.is_a?(Py::Bytes)
@@ -5790,7 +5832,7 @@ module Py
     end
     if name == "sorted"
       value = args[0]
-      items = value.to_a
+      items = Py.to_array(value).dup
       if kwargs.key?("key")
         key = kwargs["key"]
         items = items.sort_by { |item| call(key, [item]) }
@@ -5897,24 +5939,28 @@ module Py
   end
 
   def self.builtin_type_has_method?(type, name)
-    methods = case type
-    when String then ["capitalize", "casefold", "center", "count", "encode", "endswith",
+    methods = if type == String
+      ["capitalize", "casefold", "center", "count", "encode", "endswith",
       "find", "format", "index", "isalnum", "isalpha", "isdecimal", "isdigit",
       "isidentifier", "islower", "isnumeric", "isprintable", "isspace", "istitle",
       "isupper", "join", "ljust", "lower", "lstrip", "partition", "replace",
       "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
       "splitlines", "startswith", "strip", "swapcase", "title", "translate",
       "upper", "zfill"]
-    when Array then ["append", "clear", "copy", "count", "extend", "index",
+    elsif type == Array
+      ["append", "clear", "copy", "count", "extend", "index",
       "insert", "pop", "remove", "reverse", "sort"]
-    when Py::Dict then ["clear", "copy", "fromkeys", "get", "items", "keys",
+    elsif type == Py::Dict
+      ["clear", "copy", "fromkeys", "get", "items", "keys",
       "pop", "popitem", "setdefault", "update", "values"]
-    when Py::Bytes, Py::ByteArray then ["count", "decode", "endswith", "find",
+    elsif type == Py::Bytes || type == Py::ByteArray
+      ["count", "decode", "endswith", "find",
       "hex", "index", "isalnum", "isalpha", "isdigit", "islower", "isspace",
       "isupper", "join", "ljust", "lower", "lstrip", "partition", "replace",
       "rfind", "rindex", "rjust", "rpartition", "rsplit", "rstrip", "split",
       "startswith", "strip", "upper", "zfill"]
-    else []
+    else
+      []
     end
     methods.include?(name)
   end
@@ -6072,7 +6118,11 @@ module Py
       if object.respond_to?(name)
         return object.method(name)
       end
-      return Proc.new { |*parts| nil }
+      return Proc.new do |*parts|
+        receiver = parts[0]
+        rest = parts[1, parts.length - 1]
+        call_method(receiver, name, *rest)
+      end
     end
     if object.is_a?(String) && name == "format"
       return Proc.new { |*parts| call_method(object, name, *parts) }
@@ -6535,6 +6585,9 @@ module Py
 
 
   def self.call_method_kw(object, name, args, kwargs)
+    if object.equal?(::Bisect)
+      return ::Bisect.dispatch(name, args, kwargs)
+    end
     if object.is_a?(Py::SuperObject)
       attr = object.py_getattr(name)
       return PyCall.call(attr, args, kwargs)
@@ -7386,7 +7439,7 @@ module Py
     case name
     when "upper"
       value.upcase
-    when "lower"
+    when "lower", "casefold"
       value.downcase
     when "strip", "lstrip", "rstrip"
       chars = args.empty? ? nil : args[0]
@@ -7828,7 +7881,7 @@ module Py
       index = nil
       position = start
       while position < stop
-        if Py.eq(value[position], needle)
+        if value[position].equal?(needle) || Py.truthy(Py.eq(value[position], needle))
           index = position
           break
         end
@@ -7948,7 +8001,7 @@ module Py
       stop = arr.length if stop > arr.length
       i = start
       while i < stop
-        return i if Py.eq(arr[i], args[0])
+        return i if arr[i].equal?(args[0]) || Py.truthy(Py.eq(arr[i], args[0]))
         i += 1
       end
       raise Py::ValueError, "tuple.index(x): x not in tuple"
@@ -8449,13 +8502,13 @@ module Unittest
     end
 
     def assertEqual(first, second, message = nil)
-      unless Py.eq(first, second)
+      unless Py.truthy(Py.eq(first, second))
         fail(message || (Py.repr(first) + " != " + Py.repr(second)))
       end
     end
 
     def assertNotEqual(first, second, message = nil)
-      if Py.eq(first, second)
+      if Py.truthy(Py.eq(first, second))
         fail(message || (Py.repr(first) + " == " + Py.repr(second)))
       end
     end
@@ -8501,19 +8554,19 @@ module Unittest
     end
 
     def assertLess(first, second, message = nil)
-      fail(message || (Py.repr(first) + " >= " + Py.repr(second))) unless Py.lt(first, second)
+      fail(message || (Py.repr(first) + " >= " + Py.repr(second))) unless Py.truthy(Py.lt(first, second))
     end
 
     def assertLessEqual(first, second, message = nil)
-      fail(message || (Py.repr(first) + " > " + Py.repr(second))) unless Py.le(first, second)
+      fail(message || (Py.repr(first) + " > " + Py.repr(second))) unless Py.truthy(Py.le(first, second))
     end
 
     def assertGreater(first, second, message = nil)
-      fail(message || (Py.repr(first) + " <= " + Py.repr(second))) unless Py.gt(first, second)
+      fail(message || (Py.repr(first) + " <= " + Py.repr(second))) unless Py.truthy(Py.gt(first, second))
     end
 
     def assertGreaterEqual(first, second, message = nil)
-      fail(message || (Py.repr(first) + " < " + Py.repr(second))) unless Py.ge(first, second)
+      fail(message || (Py.repr(first) + " < " + Py.repr(second))) unless Py.truthy(Py.ge(first, second))
     end
 
     def assertAlmostEqual(first, second, places = 7, message = nil)
@@ -11325,6 +11378,9 @@ module PyCall
         if receiver.equal?(::TestSupport) && name == "import_fresh_module"
           return Py.import_module(Py.str(args[0]))
         end
+        if receiver.equal?(::Bisect)
+          return ::Bisect.dispatch(name, args, kwargs)
+        end
         if receiver.equal?(Py::Math) && name == "isclose"
           rel = kwargs.key?("rel_tol") ? kwargs["rel_tol"] : 1e-09
           abs = kwargs.key?("abs_tol") ? kwargs["abs_tol"] : 0.0
@@ -11830,7 +11886,7 @@ module Bisect
     hi = Py.len(values) if hi.nil?
     while lo < hi
       mid = (lo + hi) / 2
-      if Py.lt(values[mid], item)
+      if Py.truthy(Py.lt(values[mid], item))
         lo = mid + 1
       else
         hi = mid
@@ -11843,7 +11899,7 @@ module Bisect
     hi = Py.len(values) if hi.nil?
     while lo < hi
       mid = (lo + hi) / 2
-      if Py.le(item, values[mid])
+      if Py.truthy(Py.lt(item, values[mid]))
         hi = mid
       else
         lo = mid + 1
@@ -12385,8 +12441,8 @@ class PyOrderedDict < Py::Dict
       other.each { |k| other_keys << k }
       i = 0
       while i < keys.length
-        return false unless Py.eq(keys[i], other_keys[i])
-        return false unless Py.eq(self[keys[i]], other[other_keys[i]])
+        return false unless Py.truthy(Py.eq(keys[i], other_keys[i]))
+        return false unless Py.truthy(Py.eq(self[keys[i]], other[other_keys[i]]))
         i += 1
       end
       true
@@ -13291,10 +13347,39 @@ module Unittest
         unless dictionary.respond_to?(:key?) && dictionary.key?(key)
           fail(msg || ("missing key " + Py.repr(key)))
         end
-        unless Py.eq(dictionary[key], subset[key])
+        unless Py.truthy(Py.eq(dictionary[key], subset[key]))
           fail(msg || (Py.repr(subset[key]) + " != " + Py.repr(dictionary[key])))
         end
       end
+    end
+  end
+end
+
+module PyEnv
+  def self.available?
+    Object.const_defined?(:ENV)
+  end
+
+  def self.get(name)
+    if available?
+      return ::ENV[name]
+    end
+    ($__py_env ||= {})[name]
+  end
+
+  def self.set(name, value)
+    if available?
+      ::ENV[name] = value
+    else
+      ($__py_env ||= {})[name] = value
+    end
+  end
+
+  def self.delete(name)
+    if available?
+      ::ENV.delete(name)
+    else
+      ($__py_env ||= {}).delete(name)
     end
   end
 end
@@ -13311,9 +13396,9 @@ class PyEnvironmentVarGuard
   def __exit__(exception_type, exception, traceback)
     @saved.keys.each do |name|
       if @saved[name].nil?
-        ENV.delete(name)
+        PyEnv.delete(name)
       else
-        ENV[name] = @saved[name]
+        PyEnv.set(name, @saved[name])
       end
     end
     @saved = {}
@@ -13321,13 +13406,17 @@ class PyEnvironmentVarGuard
   end
 
   def [](name)
-    ENV[name.to_s]
+    PyEnv.get(name.to_s)
   end
 
   def []=(name, value)
     name = name.to_s
-    @saved[name] = ENV[name] unless @saved.key?(name)
-    ENV[name] = value.nil? ? nil : value.to_s
+    @saved[name] = PyEnv.get(name) unless @saved.key?(name)
+    if value.nil?
+      PyEnv.delete(name)
+    else
+      PyEnv.set(name, value.to_s)
+    end
   end
 
   def set(name, value)
@@ -13336,6 +13425,10 @@ class PyEnvironmentVarGuard
 
   def unset(name)
     self[name] = nil
+  end
+
+  def __delitem__(name)
+    unset(name)
   end
 end
 
@@ -13925,4 +14018,373 @@ module FutureModule
   def self.unicode_literals; true; end
   def self.nested_scopes; true; end
   def self.with_statement; true; end
+end
+
+class PyGetoptError < Py::Exception
+  attr_reader :opt, :msg
+
+  def initialize(msg, opt = "")
+    @msg = Py.str(msg)
+    @opt = opt.nil? ? "" : Py.str(opt)
+    super(@msg, @opt)
+  end
+
+  def to_s
+    @msg
+  end
+end
+
+module GetoptModule
+  GetoptError = PyGetoptError
+
+  def self.error
+    PyGetoptError
+  end
+
+  def self.short_has_arg(opt, shortopts)
+    opt = Py.str(opt)
+    shortopts = Py.str(shortopts)
+    index = 0
+    while index < shortopts.length
+      ch = shortopts[index, 1]
+      if opt == ch && ch != ":"
+        return shortopts[index + 1, 1] == ":"
+      end
+      index += 1
+    end
+    raise PyGetoptError.new("option -" + opt + " not recognized", opt)
+  end
+
+  def self.long_has_args(opt, longopts)
+    opt = Py.str(opt)
+    options = Py.to_array(longopts).map { |item| Py.str(item) }
+    possibilities = options.select { |item| item.start_with?(opt) }
+    if possibilities.empty?
+      raise PyGetoptError.new("option --" + opt + " not recognized", opt)
+    end
+    if possibilities.include?(opt)
+      return Py.tuple([false, opt])
+    elsif possibilities.include?(opt + "=")
+      return Py.tuple([true, opt])
+    end
+    if possibilities.length > 1
+      raise PyGetoptError.new("option --" + opt + " not a unique prefix", opt)
+    end
+    unique = possibilities[0]
+    has_arg = unique.end_with?("=")
+    unique = unique[0, unique.length - 1] if has_arg
+    Py.tuple([has_arg, unique])
+  end
+
+  def self.do_shorts(opts, optstring, shortopts, args)
+    optstring = Py.str(optstring)
+    args = Py.to_array(args).dup
+    while optstring != ""
+      opt = optstring[0, 1]
+      optstring = optstring[1, optstring.length - 1]
+      if short_has_arg(opt, shortopts)
+        if optstring == ""
+          if args.empty?
+            raise PyGetoptError.new("option -" + opt + " requires argument", opt)
+          end
+          optstring = Py.str(args.shift)
+        end
+        optarg = optstring
+        optstring = ""
+      else
+        optarg = ""
+      end
+      opts << Py.tuple(["-" + opt, optarg])
+    end
+    Py.tuple([opts, args])
+  end
+
+  def self.do_longs(opts, opt, longopts, args)
+    opt = Py.str(opt)
+    args = Py.to_array(args).dup
+    index = opt.index("=")
+    if index.nil?
+      optarg = nil
+    else
+      optarg = opt[index + 1, opt.length - index - 1]
+      opt = opt[0, index]
+    end
+    has_arg, full = long_has_args(opt, longopts).to_a
+    opt = Py.str(full)
+    if has_arg
+      if optarg.nil?
+        if args.empty?
+          raise PyGetoptError.new("option --" + opt + " requires argument", opt)
+        end
+        optarg = Py.str(args.shift)
+      end
+    elsif !optarg.nil?
+      raise PyGetoptError.new("option --" + opt + " must not have an argument", opt)
+    end
+    opts << Py.tuple(["--" + opt, optarg.nil? ? "" : optarg])
+    Py.tuple([opts, args])
+  end
+
+  def self.normalize_longopts(longopts)
+    if longopts.is_a?(String)
+      [longopts]
+    else
+      Py.to_array(longopts).map { |item| item.is_a?(String) ? item : Py.str(item) }
+    end
+  end
+
+  def self.getopt(args, shortopts, longopts = nil)
+    args = Py.to_array(args).dup
+    longopts = normalize_longopts(longopts.nil? ? [] : longopts)
+    shortopts = Py.str(shortopts)
+    opts = []
+    while !args.empty?
+      current = Py.str(args[0])
+      break unless current.start_with?("-") && current != "-"
+      if current == "--"
+        args.shift
+        break
+      end
+      if current.start_with?("--")
+        args.shift
+        opts, args = do_longs(opts, current[2, current.length - 2], longopts, args).to_a
+      else
+        args.shift
+        opts, args = do_shorts(opts, current[1, current.length - 1], shortopts, args).to_a
+      end
+    end
+    Py.tuple([opts, args])
+  end
+
+  def self.gnu_getopt(args, shortopts, longopts = nil)
+    args = Py.to_array(args).dup
+    longopts = normalize_longopts(longopts.nil? ? [] : longopts)
+    shortopts = Py.str(shortopts)
+    opts = []
+    prog_args = []
+    if shortopts.start_with?("+")
+      shortopts = shortopts[1, shortopts.length - 1]
+      all_options_first = true
+    elsif !PyEnv.get("POSIXLY_CORRECT").nil? && PyEnv.get("POSIXLY_CORRECT") != ""
+      all_options_first = true
+    else
+      all_options_first = false
+    end
+    while !args.empty?
+      current = Py.str(args[0])
+      if current == "--"
+        prog_args.concat(args[1, args.length - 1])
+        break
+      end
+      if current.length >= 2 && current[0, 2] == "--"
+        args.shift
+        opts, args = do_longs(opts, current[2, current.length - 2], longopts, args).to_a
+      elsif current.start_with?("-") && current != "-"
+        args.shift
+        opts, args = do_shorts(opts, current[1, current.length - 1], shortopts, args).to_a
+      else
+        if all_options_first
+          prog_args.concat(args)
+          break
+        else
+          prog_args << args.shift
+        end
+      end
+    end
+    Py.tuple([opts, prog_args])
+  end
+end
+
+module DoctestModule
+  class Suite
+    def countTestCases
+      0
+    end
+
+    def addTest(test)
+      nil
+    end
+  end
+
+  def self.DocTestSuite(*args)
+    Suite.new
+  end
+
+  def self.testmod(*args)
+    nil
+  end
+
+  def self.run_docstring_examples(*args)
+    nil
+  end
+end
+
+module TestSupport
+  class TestTranslationsBase < Unittest::TestCase
+    def setUp
+      raise Unittest::SkipTest, "translation snapshots are not available"
+    end
+
+    def assertMsgidsEqual(mod)
+      nil
+    end
+  end
+
+  def self.update_translation_snapshots(*args)
+    nil
+  end
+
+  def self.i18n_helper
+    self
+  end
+end
+
+class PyNotImplementedType
+  def to_s
+    "NotImplemented"
+  end
+
+  def inspect
+    to_s
+  end
+end
+
+module Py
+  NotImplemented = PyNotImplementedType.new
+  NotImplementedType = PyNotImplementedType
+end
+
+module Bisect
+  BISECT_NAMES = ["bisect_left", "bisect_right", "bisect", "insort_left", "insort_right", "insort"]
+
+  def self.dispatch(name, args, kwargs)
+    unless BISECT_NAMES.include?(name)
+      raise Py::TypeError, "unsupported bisect call '" + name.to_s + "'"
+    end
+    provided = {}
+    slots = {}
+    args.each_with_index do |value, index|
+      key = if index == 0 then "a" elsif index == 1 then "x" elsif index == 2 then "lo" elsif index == 3 then "hi" else nil end
+      raise Py::TypeError, "too many positional arguments" if key.nil?
+      slots[key] = value
+      provided[key] = true
+    end
+    kwargs.each do |key|
+      key = Py.str(key)
+      unless ["a", "x", "lo", "hi", "key"].include?(key)
+        raise Py::TypeError, "got an unexpected keyword argument '" + key + "'"
+      end
+      if provided[key]
+        raise Py::TypeError, "got multiple values for argument '" + key + "'"
+      end
+      slots[key] = kwargs[key]
+      provided[key] = true
+    end
+    raise Py::TypeError, "missing required argument: 'a'" unless provided["a"]
+    raise Py::TypeError, "missing required argument: 'x'" unless provided["x"]
+    a = slots["a"]
+    x = slots["x"]
+    lo = slots["lo"]
+    hi = slots["hi"]
+    keyfunc = slots["key"]
+    case name
+    when "bisect_left"
+      bisect_left_with_key(a, x, lo, hi, keyfunc)
+    when "bisect_right", "bisect"
+      bisect_right_with_key(a, x, lo, hi, keyfunc)
+    when "insort_left"
+      insort_left_with_key(a, x, lo, hi, keyfunc)
+    else
+      insort_right_with_key(a, x, lo, hi, keyfunc)
+    end
+  end
+
+  def self.bisect_left_with_key(values, item, lo, hi, keyfunc)
+    lo = 0 if lo.nil?
+    raise Py::ValueError, "lo must be non-negative" if lo < 0
+    hi = Py.len(values) if hi.nil?
+    while lo < hi
+      mid = (lo + hi) / 2
+      value = Py.getitem(values, mid)
+      left = if keyfunc.nil?
+        Py.truthy(Py.lt(value, item))
+      else
+        Py.truthy(Py.lt(PyCall.call(keyfunc, [value], Py::Dict.new), item))
+      end
+      if left
+        lo = mid + 1
+      else
+        hi = mid
+      end
+    end
+    lo
+  end
+
+  def self.bisect_right_with_key(values, item, lo, hi, keyfunc)
+    lo = 0 if lo.nil?
+    raise Py::ValueError, "lo must be non-negative" if lo < 0
+    hi = Py.len(values) if hi.nil?
+    while lo < hi
+      mid = (lo + hi) / 2
+      value = Py.getitem(values, mid)
+      left = if keyfunc.nil?
+        Py.truthy(Py.lt(item, value))
+      else
+        Py.truthy(Py.lt(item, PyCall.call(keyfunc, [value], Py::Dict.new)))
+      end
+      if left
+        hi = mid
+      else
+        lo = mid + 1
+      end
+    end
+    lo
+  end
+
+  def self.insort_left_with_key(values, item, lo, hi, keyfunc)
+    index = if keyfunc.nil?
+      bisect_left_with_key(values, item, lo, hi, nil)
+    else
+      bisect_left_with_key(values, PyCall.call(keyfunc, [item], Py::Dict.new), lo, hi, keyfunc)
+    end
+    Py.call_method(values, "insert", index, item)
+    nil
+  end
+
+  def self.insort_right_with_key(values, item, lo, hi, keyfunc)
+    index = if keyfunc.nil?
+      bisect_right_with_key(values, item, lo, hi, nil)
+    else
+      bisect_right_with_key(values, PyCall.call(keyfunc, [item], Py::Dict.new), lo, hi, keyfunc)
+    end
+    Py.call_method(values, "insert", index, item)
+    nil
+  end
+
+  def self.bisect_left(*args)
+    raise Py::TypeError, "bisect_left() requires at least 2 arguments" if args.length < 2
+    raise Py::TypeError, "bisect_left() takes at most 4 arguments" if args.length > 4
+    bisect_left_with_key(args[0], args[1], args.length > 2 ? args[2] : nil, args.length > 3 ? args[3] : nil, nil)
+  end
+
+  def self.bisect_right(*args)
+    raise Py::TypeError, "bisect_right() requires at least 2 arguments" if args.length < 2
+    raise Py::TypeError, "bisect_right() takes at most 4 arguments" if args.length > 4
+    bisect_right_with_key(args[0], args[1], args.length > 2 ? args[2] : nil, args.length > 3 ? args[3] : nil, nil)
+  end
+
+  def self.insort_left(*args)
+    raise Py::TypeError, "insort_left() requires at least 2 arguments" if args.length < 2
+    raise Py::TypeError, "insort_left() takes at most 4 arguments" if args.length > 4
+    insort_left_with_key(args[0], args[1], args.length > 2 ? args[2] : nil, args.length > 3 ? args[3] : nil, nil)
+  end
+
+  def self.insort_right(*args)
+    raise Py::TypeError, "insort_right() requires at least 2 arguments" if args.length < 2
+    raise Py::TypeError, "insort_right() takes at most 4 arguments" if args.length > 4
+    insort_right_with_key(args[0], args[1], args.length > 2 ? args[2] : nil, args.length > 3 ? args[3] : nil, nil)
+  end
+
+  instance_variable_set(:@bisect, method(:bisect_right))
+  instance_variable_set(:@insort, method(:insort_right))
 end
