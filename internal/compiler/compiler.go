@@ -494,7 +494,7 @@ func rubyName(name string) string {
 	case "__int__":
 		return "to_i"
 	case "__index__":
-		return "to_i"
+		return "__index__"
 	case "throw":
 		return "py_throw_method"
 	}

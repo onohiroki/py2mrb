@@ -4707,11 +4707,18 @@ module Py
       raise Py::TypeError, "'str' object does not support item assignment"
     end
     if value.is_a?(Array)
+      unless index.is_a?(Integer)
+        begin
+          index = PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "list indices must be integers or slices"
+        end
+      end
       length = value.length
       real = index
       real += length if real < 0
       if real < 0 || real >= length
-        raise Py::IndexError, "index out of range"
+        raise Py::IndexError, "list assignment index out of range"
       end
       value[real] = item
       return item
@@ -4733,11 +4740,36 @@ module Py
 
   def self.setslice(value, sl, items)
     if value.is_a?(Array)
-      start = sl.start.nil? ? 0 : sl.start
-      stop = sl.stop.nil? ? value.length : sl.stop
-      start += value.length if start < 0
-      stop += value.length if stop < 0
-      value[start, stop - start] = items
+      start, stop, step = slice_indices(value.length, sl)
+      seq = Py.to_array(items)
+      if step == 1
+        start = 0 if start < 0
+        stop = start if stop < start
+        value[start, stop - start] = seq
+        return items
+      end
+      # step != 1
+      indices = []
+      idx = start
+      if step > 0
+        while idx < stop
+          indices << idx
+          idx += step
+        end
+      else
+        while idx > stop
+          indices << idx
+          idx += step
+        end
+      end
+      if indices.length != seq.length
+        raise Py::ValueError, "attempt to assign sequence of size " + seq.length.to_s + " to extended slice of size " + indices.length.to_s
+      end
+      i = 0
+      while i < indices.length
+        value[indices[i]] = seq[i]
+        i += 1
+      end
       return items
     end
     raise Py::TypeError, "object does not support slice assignment"
@@ -4751,9 +4783,16 @@ module Py
       return value.delete(index)
     end
     if value.is_a?(Array)
+      unless index.is_a?(Integer)
+        begin
+          index = PyIndexHelper.index(index)
+        rescue Py::TypeError
+          raise Py::TypeError, "list indices must be integers or slices"
+        end
+      end
       real = index
       real += value.length if real < 0
-      raise Py::IndexError, "index out of range" if real < 0 || real >= value.length
+      raise Py::IndexError, "list assignment index out of range" if real < 0 || real >= value.length
       return value.delete_at(real)
     end
     if !value.is_a?(Module) && (value.respond_to?("__delitem__") || value.respond_to?(:__delitem__))
@@ -15638,6 +15677,24 @@ module BuiltinExtras
     else
       return PyComplex.new(t.to_f, 0.0)
     end
+  end
+end
+
+class Integer
+  def __index__
+    self
+  end
+end
+
+class TrueClass
+  def __index__
+    1
+  end
+end
+
+class FalseClass
+  def __index__
+    0
   end
 end
 
