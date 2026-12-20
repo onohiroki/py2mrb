@@ -290,6 +290,11 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Ellipsis"))
 		s.emitMove(dst, base)
 		return
+	case "NotImplemented":
+		c.loadPyModule(s, base)
+		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("NotImplemented"))
+		s.emitMove(dst, base)
+		return
 	case "memoryview":
 		c.loadPyModule(s, base)
 		s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("MemoryView"))

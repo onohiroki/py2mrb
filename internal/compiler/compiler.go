@@ -228,6 +228,27 @@ func (p *programInfo) funcName(name string) string {
 	return rubyName(name)
 }
 
+func reservedRubyClassName(name string) bool {
+	switch name {
+	case "ARGV", "Addrinfo", "ArgumentError", "Array", "BasicObject", "BasicSocket",
+		"Binding", "Class", "Comparable", "Complex", "Data", "Dir", "EOFError",
+		"Enumerable", "Enumerator", "Errno", "Exception", "FalseClass", "Fiber",
+		"FiberError", "File", "FileTest", "Fixnum", "Float", "FloatDomainError",
+		"FrozenError", "GC", "Hash", "IO", "IOError", "IPSocket", "IndexError",
+		"Integer", "Kernel", "KeyError", "LocalJumpError", "Math", "Method",
+		"Module", "NameError", "NilClass", "NoMatchingPatternError", "NoMemoryError",
+		"NoMethodError", "NotImplementedError", "Numeric", "Object", "ObjectSpace",
+		"Proc", "Random", "Range", "RangeError", "Rational", "RegexpError",
+		"RuntimeError", "STDERR", "STDIN", "STDOUT", "ScriptError", "Set", "Socket",
+		"SocketError", "StandardError", "StopIteration", "String", "Struct", "Symbol",
+		"SyntaxError", "SystemCallError", "SystemStackError", "TCPServer", "TCPSocket",
+		"Time", "TrueClass", "TypeError", "UDPSocket", "UNIXServer", "UNIXSocket",
+		"UnboundMethod", "UncaughtThrowError", "ZeroDivisionError":
+		return true
+	}
+	return false
+}
+
 func (p *programInfo) allocClassName(name string) string {
 	if p.classNames == nil {
 		p.classNames = make(map[string]int)
@@ -237,6 +258,8 @@ func (p *programInfo) allocClassName(name string) string {
 	base := name
 	if p.Prefix != "" {
 		base = p.Prefix + name
+	} else if reservedRubyClassName(name) {
+		base = "PyUserClass_" + name
 	}
 	if n == 1 {
 		return base
@@ -248,6 +271,8 @@ func (p *programInfo) className(name string) string {
 	base := name
 	if p.Prefix != "" {
 		base = p.Prefix + name
+	} else if reservedRubyClassName(name) {
+		base = "PyUserClass_" + name
 	}
 	if p.classNames == nil {
 		return base
@@ -369,7 +394,7 @@ var builtins = map[string]bool{
 	"callable": true, "chr": true, "dict": true, "dir": true, "divmod": true,
 	"enumerate": true, "filter": true, "float": true, "format": true,
 	"bytes": true, "bytearray": true, "frozenset": true, "memoryview": true,
-	"Ellipsis": true, "property": true,
+	"Ellipsis": true, "NotImplemented": true, "property": true,
 	"delattr": true, "getattr": true, "hasattr": true, "hash": true, "hex": true, "id": true,
 	"input": true, "int": true, "isinstance": true, "issubclass": true,
 	"iter": true, "len": true, "list": true, "map": true, "max": true,

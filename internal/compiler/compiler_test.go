@@ -84,6 +84,13 @@ func TestCompileEntryDefinesFileName(t *testing.T) {
 	}
 }
 
+func TestCompileReservedClassNameAndNotImplemented(t *testing.T) {
+	src := "class Range:\n    def __init__(self, value):\n        self.value = value\nr = Range(3)\nprint(r.value, NotImplemented)\n"
+	if _, err := compileSource(t, src); err != nil {
+		t.Fatalf("Compile: %v", err)
+	}
+}
+
 func TestValidModuleName(t *testing.T) {
 	for _, name := range []string{"demo", "pkg.mod", "_private.mod_2"} {
 		if !ValidModuleName(name) {
