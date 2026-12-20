@@ -2926,6 +2926,12 @@ module Py
       ::ImportlibModule
     when "fnmatch"
       ::FnmatchModule
+    when "inspect"
+      ::InspectModule
+    when "types"
+      ::TypesModule
+    when "enum"
+      ::EnumModule
     when "collections.abc"
       ::CollectionsAbcModule
     when "builtins"
@@ -15922,5 +15928,50 @@ module FnmatchModule
   def self.filter(names, pat)
     arr = names.is_a?(Array) ? names : Py.to_array(names)
     arr.select { |n| fnmatch(n, pat) }
+  end
+end
+
+module InspectModule
+  def self.isfunction(obj)
+    obj.is_a?(Proc) || obj.is_a?(Method)
+  end
+  def self.ismethod(obj)
+    obj.is_a?(Method)
+  end
+  def self.isclass(obj)
+    obj.is_a?(Class)
+  end
+  def self.ismodule(obj)
+    obj.is_a?(Module) && !obj.is_a?(Class)
+  end
+  def self.isbuiltin(obj)
+    false
+  end
+  def self.isgenerator(obj)
+    false
+  end
+  def self.signature(obj)
+    nil
+  end
+end
+
+module TypesModule
+  class SimpleNamespace
+    def initialize(**kwargs)
+      # kwargs not supported; ignore
+    end
+  end
+  NoneType = NilClass
+  FunctionType = Proc
+  BuiltinFunctionType = Proc
+  ModuleType = Module
+end
+
+module EnumModule
+  class Enum
+  end
+  class IntEnum < Enum
+  end
+  class StrEnum < Enum
   end
 end
