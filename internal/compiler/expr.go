@@ -229,13 +229,22 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 }
 
 func builtinMethod(name string) string {
-	if name == "print" {
+	switch name {
+	case "print":
 		return "print_"
-	}
-	if name == "super" {
+	case "super":
 		return "super_"
+	case "exit":
+		return "builtin_exit"
+	case "quit":
+		return "builtin_quit"
+	case "help":
+		return "builtin_help"
+	case "breakpoint":
+		return "builtin_breakpoint"
+	default:
+		return name
 	}
-	return name
 }
 
 func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
@@ -345,6 +354,8 @@ func (c *Compiler) compileBuiltinValue(s *scope, name string, dst int) {
 	base = s.alloc(2)
 	if name == "super" {
 		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
+	} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" {
+		s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 	} else {
 		c.loadPyModule(s, base)
 	}
@@ -717,6 +728,8 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			base := s.alloc(1 + len(args))
 			if name == "super" {
 				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("PyCall"))
+			} else if name == "exit" || name == "quit" || name == "help" || name == "breakpoint" {
+				s.emit(bytecode.OpGETCONST, uint32(base), s.sym("BuiltinExtras"))
 			} else {
 				c.loadPyModule(s, base)
 			}

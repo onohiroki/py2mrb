@@ -374,9 +374,8 @@ func collectGlobalStmt(info *programInfo, stmt ast.Stmt) {
 
 var unavailableNames = map[string]bool{
 	"eval": true, "exec": true, "compile": true, "globals": true,
-	"locals": true, "vars": true, "__import__": true, "breakpoint": true,
+	"locals": true, "vars": true, "__import__": true,
 	"complex": true,
-	"help":    true, "exit": true, "quit": true,
 }
 
 var exceptionNames = map[string]bool{
@@ -409,8 +408,9 @@ var builtins = map[string]bool{
 	"ord": true, "pow": true, "print": true, "range": true, "repr": true,
 	"reversed": true, "round": true, "set": true, "setattr": true, "slice": true,
 	"sorted": true, "str": true, "sum": true, "tuple": true, "type": true,
-	"zip":           true,
-	"super":         true,
+	"zip":   true,
+	"super": true,
+	"exit":  true, "quit": true, "breakpoint": true, "help": true,
 	"BaseException": true, "BaseExceptionGroup": true, "GeneratorExit": true, "KeyboardInterrupt": true, "SystemExit": true,
 	"Exception": true, "ExceptionGroup": true, "ArithmeticError": true, "FloatingPointError": true, "OverflowError": true,
 	"ZeroDivisionError": true, "AssertionError": true, "AttributeError": true, "BufferError": true, "EOFError": true,

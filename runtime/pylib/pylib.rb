@@ -262,7 +262,19 @@ module Py
   class MemoryError < Exception; end
   class RecursionError < Exception; end
   class UnicodeError < Exception; end
-  class SystemExit < BaseException; end
+  class SystemExit < BaseException
+    attr_reader :code
+    def initialize(*args)
+      super(*args)
+      if args.empty?
+        @code = nil
+      elsif args.length == 1
+        @code = args[0]
+      else
+        @code = args
+      end
+    end
+  end
   class KeyboardInterrupt < BaseException; end
   class AssertionError < Exception; end
   class AttributeError < Exception; end
@@ -1553,7 +1565,7 @@ module Py
 
   module Sys
     def self.exit(code = 0)
-      Kernel.exit(code)
+      raise Py::SystemExit, code
     end
 
     def self.argv
@@ -5885,6 +5897,15 @@ module Py
         return constant.new(*args) if kwargs.length == 0
         return PyCall.call(constant, args, kwargs)
       end
+    end
+    if name == "exit" || name == "quit"
+      return ::BuiltinExtras.builtin_exit(*args)
+    end
+    if name == "help"
+      return ::BuiltinExtras.builtin_help(*args)
+    end
+    if name == "breakpoint"
+      return ::BuiltinExtras.builtin_breakpoint(*args)
     end
     if name == "dict"
       result = args.empty? ? Py.dict : Py.dict(args[0])
@@ -15075,5 +15096,32 @@ module PySort
     end
     values.replace(entries.map { |entry| entry[2] })
     nil
+  end
+end
+
+
+module BuiltinExtras
+  def self.builtin_exit(*args)
+    if args.empty?
+      raise Py::SystemExit
+    end
+    raise Py::SystemExit, args[0]
+  end
+
+  def self.builtin_quit(*args)
+    builtin_exit(*args)
+  end
+
+  def self.builtin_help(*args)
+    if args.empty?
+      Py::Sys.stdout.write("No help available in py2mrb.\n")
+    else
+      Py::Sys.stdout.write(Py.str(args[0]) + "\n")
+    end
+    nil
+  end
+
+  def self.builtin_breakpoint(*args)
+    raise Py::RuntimeError, "breakpoint() is not available in py2mrb"
   end
 end
