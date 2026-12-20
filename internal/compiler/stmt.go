@@ -12,7 +12,7 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 		return
 	}
 	s.markLine(stmt.Pos())
-	if s.hasFrame {
+	if s.hasFrame && c.opts.DebugInfo {
 		if pos := stmt.Pos(); pos.Line > 0 {
 			lineReg := s.alloc(1)
 			c.compileInteger(s, lineReg, int64(pos.Line))

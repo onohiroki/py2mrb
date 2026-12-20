@@ -7809,30 +7809,28 @@ module Py
         parts = string_split_whitespace(value, maxsplit, name == "rsplit")
       else
         raise Py::ValueError, "empty separator" if separator.length == 0
-        if name == "split"
-          parts = []
-          position = 0
-          split_count = 0
-          while maxsplit < 0 || split_count < maxsplit
-            found = value.index(separator, position)
-            break if found.nil?
-            parts << value[position, found - position]
-            position = found + separator.length
-            split_count += 1
+        limit = maxsplit < 0 ? -1 : maxsplit + 1
+        if value.empty?
+          parts = [""]
+        elsif name == "split"
+          if separator == " "
+            parts = value.split(/ /, limit)
+          else
+            parts = value.split(separator, limit)
           end
-          parts << value[position, value.length - position]
         else
-          parts = []
-          stop = value.length
-          split_count = 0
-          while (maxsplit < 0 || split_count < maxsplit) && stop > 0
-            found = value.rindex(separator, stop - 1)
-            break if found.nil?
-            parts.unshift(value[found + separator.length, stop - found - separator.length])
-            stop = found
-            split_count += 1
+          all = if separator == " "
+            value.split(/ /, -1)
+          else
+            value.split(separator, -1)
           end
-          parts.unshift(value[0, stop])
+          if maxsplit >= 0 && all.length > maxsplit + 1
+            left = all[0, all.length - maxsplit]
+            right = all[all.length - maxsplit, maxsplit]
+            parts = [left.join(separator)] + right
+          else
+            parts = all
+          end
         end
       end
       parts
