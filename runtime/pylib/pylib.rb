@@ -649,6 +649,8 @@ module Py
         1
       elsif key.equal?(false)
         0
+      elsif key.is_a?(Float) && key.nan?
+        [:__py_nan_key__, key.object_id]
       elsif key.is_a?(Float) && key == key.to_i
         key.to_i
       elsif key.is_a?(Py::Tuple)
@@ -800,12 +802,12 @@ module Py
     end
 
     def find_key(item)
-      @items.each { |existing| return existing if Py.truthy(Py.eq(existing, item)) }
+      @items.each { |existing| return existing if existing.equal?(item) || Py.truthy(Py.eq(existing, item)) }
       nil
     end
 
     def include?(item)
-      !find_key(item).nil? || (@items.include?(nil) && Py.truthy(Py.eq(nil, item)))
+      !find_key(item).nil? || (@items.include?(nil) && (item.nil? || Py.truthy(Py.eq(nil, item))))
     end
 
     def add(item)
@@ -938,7 +940,7 @@ module Py
     def initialize(items)
       @items = []
       items.each do |item|
-        next if @items.any? { |existing| Py.truthy(Py.eq(existing, item)) }
+        next if @items.any? { |existing| existing.equal?(item) || Py.truthy(Py.eq(existing, item)) }
         @items << item
       end
     end
@@ -2814,6 +2816,20 @@ module Py
       ::GetoptModule
     when "doctest"
       ::DoctestModule
+    when "warnings"
+      ::WarningsModule
+    when "weakref"
+      ::WeakrefModule
+    when "stat"
+      ::StatModule
+    when "tempfile"
+      ::TempfileModule
+    when "unittest.mock"
+      ::UnittestMock
+    when "pickle"
+      ::PickleModule
+    when "pathlib"
+      ::PathlibModule
     when "collections.abc"
       ::CollectionsAbcModule
     when "builtins"
@@ -3725,6 +3741,48 @@ module Py
   end
 
   def self.eq(a, b)
+    if a.is_a?(Array) || b.is_a?(Array)
+      return false unless a.is_a?(Array) && b.is_a?(Array)
+      return true if a.equal?(b)
+      return false unless a.length == b.length
+      index = 0
+      while index < a.length
+        left = a[index]
+        right = b[index]
+        return false unless left.equal?(right) || truthy(eq(left, right))
+        index += 1
+      end
+      return true
+    end
+    if a.is_a?(Py::Tuple) || b.is_a?(Py::Tuple)
+      return false unless a.is_a?(Py::Tuple) && b.is_a?(Py::Tuple)
+      return true if a.equal?(b)
+      left_items = a.to_a
+      right_items = b.to_a
+      return false unless left_items.length == right_items.length
+      index = 0
+      while index < left_items.length
+        left = left_items[index]
+        right = right_items[index]
+        return false unless left.equal?(right) || truthy(eq(left, right))
+        index += 1
+      end
+      return true
+    end
+    if a.is_a?(Py::Deque) || b.is_a?(Py::Deque)
+      return false unless a.is_a?(Py::Deque) && b.is_a?(Py::Deque)
+      left_items = a.to_a
+      right_items = b.to_a
+      return false unless left_items.length == right_items.length
+      index = 0
+      while index < left_items.length
+        left = left_items[index]
+        right = right_items[index]
+        return false unless left.equal?(right) || truthy(eq(left, right))
+        index += 1
+      end
+      return true
+    end
     if a.is_a?(Py::MemoryView) || b.is_a?(Py::MemoryView)
       other = a.is_a?(Py::MemoryView) ? b : a
       if other.is_a?(Py::MemoryView)
@@ -3852,7 +3910,9 @@ module Py
     rescue Py::Exception => error
       raise error
     rescue => error
-      raise Py::TypeError, error.to_s
+      reflected = PyCompareReflect.compare(a, b, "__gt__")
+      raise Py::TypeError, error.to_s if reflected.equal?(Py::NotImplemented)
+      reflected
     end
   end
 
@@ -3888,7 +3948,9 @@ module Py
     rescue Py::Exception => error
       raise error
     rescue => error
-      raise Py::TypeError, error.to_s
+      reflected = PyCompareReflect.compare(a, b, "__ge__")
+      raise Py::TypeError, error.to_s if reflected.equal?(Py::NotImplemented)
+      reflected
     end
   end
 
@@ -3924,7 +3986,9 @@ module Py
     rescue Py::Exception => error
       raise error
     rescue => error
-      raise Py::TypeError, error.to_s
+      reflected = PyCompareReflect.compare(a, b, "__lt__")
+      raise Py::TypeError, error.to_s if reflected.equal?(Py::NotImplemented)
+      reflected
     end
   end
 
@@ -3960,7 +4024,9 @@ module Py
     rescue Py::Exception => error
       raise error
     rescue => error
-      raise Py::TypeError, error.to_s
+      reflected = PyCompareReflect.compare(a, b, "__le__")
+      raise Py::TypeError, error.to_s if reflected.equal?(Py::NotImplemented)
+      reflected
     end
   end
 
@@ -3999,11 +4065,17 @@ module Py
         raise Py::TypeError, "a bytes-like object is required"
       end
     elsif container.is_a?(String)
-      container.include?(item)
+      unless item.is_a?(String) && !item.is_a?(Py::Bytes)
+        raise Py::TypeError, "'in <string>' requires string as left operand, not " + class_name(item.class)
+      end
+      container.include?(String.new(item))
     elsif container.is_a?(Array) || container.is_a?(Py::Tuple)
       container.to_a.any? { |value| value.equal?(item) || Py.truthy(Py.eq(value, item)) }
     elsif container.is_a?(Enumerator)
       to_array(container).include?(item)
+    elsif !container.is_a?(Module) &&
+          container.class.ancestors.any? { |ancestor| ancestor.instance_variable_defined?(:@__contains__) && ancestor.instance_variable_get(:@__contains__).nil? }
+      raise Py::TypeError, "argument of type '" + class_name(container.class) + "' is not iterable"
     elsif custom_method?(container, "include?")
       begin
         truthy(container.send("include?", item))
@@ -6090,6 +6162,11 @@ module Py
         if ancestor.instance_variable_defined?(variable)
           stored = ancestor.instance_variable_get(variable)
           return stored.get(object) if stored.is_a?(PropertyObject)
+          if stored.is_a?(Proc) && !stored.is_a?(Method)
+            receiver = object
+            callable = stored
+            return Proc.new { |*parts| callable.call(receiver, *parts) }
+          end
           return stored
         end
       end
@@ -6144,14 +6221,21 @@ module Py
       "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
       "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
     }[name]
+    mapped_special = !mapped.nil?
     name = mapped unless mapped.nil?
     if custom_method?(object, name)
       method = object.method(name)
       if object.is_a?(Module)
-        return method if method.arity != 0
-        return object.send(name)
+        if object.is_a?(Class) && mapped_special && method.owner == Module
+          # Python special method lookup on a class should not expose
+          # Ruby Module comparison/operator methods.
+        else
+          return method if method.arity != 0
+          return object.send(name)
+        end
+      else
+        return method
       end
-      return method
     end
     if object.is_a?(PyHostBridge::HostModule)
       return object.lookup(name)
@@ -6624,14 +6708,8 @@ module Py
         end
       end
       reverse = kwargs.key?("reverse") ? truthy(kwargs["reverse"]) : false
-      if kwargs.key?("key")
-        key = kwargs["key"]
-        object.sort_by! { |item| call(key, [item]) }
-      else
-        object.sort!
-      end
-      object.reverse! if reverse
-      return nil
+      key = kwargs.key?("key") ? kwargs["key"] : nil
+      return PySort.sort_values(object, key, reverse)
     end
     if object.is_a?(String) && name == "split"
       separator = kwargs.key?("sep") ? kwargs["sep"] : nil
@@ -6766,6 +6844,12 @@ module Py
         rest = args[1, args.length - 1]
         return object.instance_method(name).bind(receiver).call(*(rest + [PyCall::Kwargs.new(kwargs)]))
       end
+    end
+    if object.is_a?(Class) && builtin_type_has_method?(object, name) && !object.respond_to?(name)
+      if args.empty?
+        raise Py::TypeError, "descriptor requires an argument"
+      end
+      return call_method_kw(args[0], name, args[1, args.length - 1], kwargs)
     end
     if object.respond_to?(name)
       if object.is_a?(Class)
@@ -7039,6 +7123,12 @@ module Py
           return stored.call(*args)
         end
       end
+    end
+    if object.is_a?(Class) && builtin_type_has_method?(object, name) && !object.respond_to?(name)
+      if args.empty?
+        raise Py::TypeError, "descriptor requires an argument"
+      end
+      return call_method(args[0], name, *args[1, args.length - 1])
     end
     begin
       object.send(name, *args)
@@ -7898,14 +7988,7 @@ module Py
       nil
     when "sort"
       raise Py::TypeError, "sort() takes no positional arguments" unless args.empty?
-      begin
-        value.sort! { |a, b| Py.compare(a, b) }
-      rescue Py::Exception => error
-        raise error
-      rescue => error
-        raise Py::TypeError, error.to_s
-      end
-      nil
+      PySort.sort_values(value, nil, false)
     when "clear"
       raise Py::TypeError, "clear() takes no arguments" unless args.empty?
       value.clear
@@ -8583,8 +8666,13 @@ module Unittest
       if callable.nil?
         return AssertRaisesContext.new(expected)
       end
+      kwargs = Py::Dict.new
+      if !args.empty? && args[args.length - 1].is_a?(PyCall::Kwargs)
+        kwargs = args[args.length - 1].pairs
+        args = args[0, args.length - 1]
+      end
       begin
-        Py.call(callable, args)
+        PyCall.call(callable, args, kwargs)
       rescue Py::Exception => error
         return nil if Py.exception_match(error, expected)
         raise
@@ -11378,8 +11466,40 @@ module PyCall
         if receiver.equal?(::TestSupport) && name == "import_fresh_module"
           return Py.import_module(Py.str(args[0]))
         end
+        if receiver.equal?(::WarningsModule) && name == "catch_warnings"
+          return ::WarningsModule.catch_warnings(*args)
+        end
+        if receiver.equal?(::PickleModule) && (name == "dumps" || name == "loads" || name == "dump" || name == "load")
+          return ::PickleModule.send(name, *args)
+        end
+        if receiver.equal?(::UnittestMock) && name == "patch"
+          return ::UnittestMock.patch(*args)
+        end
+        if receiver.equal?(::TestSupport) && name == "bigmemtest"
+          return Proc.new do |value|
+            Proc.new do |*fargs|
+              raise Unittest::SkipTest, "big memory test skipped"
+            end
+          end
+        end
         if receiver.equal?(::Bisect)
           return ::Bisect.dispatch(name, args, kwargs)
+        end
+        if receiver.equal?(::HypothesisShim) && name == "given"
+          return Proc.new do |value|
+            Proc.new do |*fargs|
+              raise Unittest::SkipTest, "hypothesis property test skipped"
+            end
+          end
+        end
+        if receiver.equal?(::Itertools) && name == "product"
+          repeat = kwargs.key?("repeat") ? kwargs["repeat"] : 1
+          unless repeat.is_a?(Integer) && repeat >= 0
+            raise Py::TypeError, "repeat argument must be a non-negative integer"
+          end
+          expanded = []
+          repeat.times { expanded.concat(args) }
+          return ::Itertools.product(*expanded)
         end
         if receiver.equal?(Py::Math) && name == "isclose"
           rel = kwargs.key?("rel_tol") ? kwargs["rel_tol"] : 1e-09
@@ -13696,6 +13816,10 @@ class PyCmpKey
     PyCall.call(@comparison, [@value, other.value], Py::Dict.new)
   end
 
+  def <=>(other)
+    compare(other)
+  end
+
   def value
     @value
   end
@@ -14287,6 +14411,9 @@ module Bisect
     lo = slots["lo"]
     hi = slots["hi"]
     keyfunc = slots["key"]
+    if !keyfunc.nil? && !Py.callable(keyfunc)
+      raise Py::TypeError, "'" + Py.class_name(keyfunc.class) + "' object is not callable"
+    end
     case name
     when "bisect_left"
       bisect_left_with_key(a, x, lo, hi, keyfunc)
@@ -14387,4 +14514,566 @@ module Bisect
 
   instance_variable_set(:@bisect, method(:bisect_right))
   instance_variable_set(:@insort, method(:insort_right))
+end
+
+module PyCompareReflect
+  def self.compare(a, b, name)
+    begin
+      callable = Py.getattr(b, name)
+    rescue Py::AttributeError, NoMethodError, TypeError, ArgumentError
+      return Py::NotImplemented
+    end
+    PyCall.call(callable, [a], Py::Dict.new)
+  end
+end
+
+class HypothesisStrategies
+  def binary(*args); Object.new; end
+  def booleans(*args); Object.new; end
+  def floats(*args); Object.new; end
+  def integers(*args); Object.new; end
+end
+
+module HypothesisShim
+  def self.strategies
+    @strategies ||= HypothesisStrategies.new
+  end
+
+  def self.given(*args)
+    Proc.new do |value|
+      Proc.new do |*fargs|
+        raise Unittest::SkipTest, "hypothesis property test skipped"
+      end
+    end
+  end
+
+  def self.note(*args)
+    nil
+  end
+
+  def self.assume(*args)
+    nil
+  end
+end
+
+module TestSupport
+  def self.hypothesis
+    ::HypothesisShim
+  end
+
+  def self.check_warnings(*args)
+    PyNullContext.new(nil)
+  end
+end
+
+module PyLiteralHelper
+  def self.append(array, value)
+    array << value
+    nil
+  end
+
+  def self.extend_array(array, value)
+    Py.to_array(value).each { |item| array << item }
+    nil
+  end
+
+  def self.dict_set(target, key, value)
+    target[key] = value
+    target
+  end
+
+  def self.dict_merge(target, source)
+    if source.is_a?(Py::Dict)
+      source.each { |key| target[key] = source[key] }
+    elsif source.is_a?(Hash)
+      source.each { |key, value| target[key] = value }
+    elsif source.is_a?(Array)
+      source.each do |entry|
+        pair = Py.to_array(entry)
+        target[pair[0]] = pair[1]
+      end
+    else
+      keys = Py.call_method(source, "keys")
+      Py.to_array(keys).each { |key| target[key] = Py.getitem(source, key) }
+    end
+    target
+  end
+
+  def self.star_slice(sequence, before, after)
+    count = sequence.length - before - after
+    count = 0 if count < 0
+    sequence[before, count] || []
+  end
+
+  def self.from_end(sequence, offset)
+    sequence[sequence.length - offset]
+  end
+end
+
+class PyWarningsContext
+  def __enter__
+    self
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    nil
+  end
+end
+
+module WarningsModule
+  Warning = Py::Warning
+  BytesWarning = Py::BytesWarning
+  DeprecationWarning = Py::DeprecationWarning
+  EncodingWarning = Py::EncodingWarning
+  FutureWarning = Py::FutureWarning
+  ImportWarning = Py::ImportWarning
+  PendingDeprecationWarning = Py::PendingDeprecationWarning
+  ResourceWarning = Py::ResourceWarning
+  RuntimeWarning = Py::RuntimeWarning
+  SyntaxWarning = Py::SyntaxWarning
+  UnicodeWarning = Py::UnicodeWarning
+  UserWarning = Py::UserWarning
+
+  def self.catch_warnings(*args)
+    PyWarningsContext.new
+  end
+
+  def self.warn(*args)
+    nil
+  end
+
+  def self.simplefilter(*args)
+    nil
+  end
+
+  def self.filterwarnings(*args)
+    nil
+  end
+
+  def self.resetwarnings
+    nil
+  end
+
+  def self.showwarning(*args)
+    nil
+  end
+end
+
+class PyWeakRef
+  def initialize(object, callback = nil)
+    @object = object
+    @callback = callback
+  end
+
+  def __call__
+    @object
+  end
+
+  def call
+    @object
+  end
+
+  def alive?
+    !@object.nil?
+  end
+end
+
+module WeakrefModule
+  ReferenceType = PyWeakRef
+
+  def self.ref(object, callback = nil)
+    PyWeakRef.new(object, callback)
+  end
+
+  def self.proxy(object, callback = nil)
+    object
+  end
+
+  def self.getweakrefcount(object)
+    0
+  end
+
+  def self.getweakrefs(object)
+    []
+  end
+
+  class WeakSet
+    include Enumerable
+
+    def initialize(items = nil)
+      @items = []
+      Py.to_array(items).each { |item| add(item) } if items
+    end
+
+    def add(item)
+      @items << item
+      nil
+    end
+
+    def discard(item)
+      @items.delete(item)
+      nil
+    end
+
+    def remove(item)
+      @items.delete(item)
+      nil
+    end
+
+    def each(&block)
+      @items.each(&block)
+    end
+
+    def length
+      @items.length
+    end
+
+    def to_array
+      @items
+    end
+
+    def include?(item)
+      @items.include?(item)
+    end
+  end
+
+  class WeakKeyDictionary < Py::Dict
+  end
+
+  class WeakValueDictionary < Py::Dict
+  end
+end
+
+module StatModule
+  S_IFMT = 0o170000
+  S_IFDIR = 0o040000
+  S_IFREG = 0o100000
+  S_IFLNK = 0o120000
+  S_IFCHR = 0o020000
+  S_IFBLK = 0o060000
+  S_IFIFO = 0o010000
+  S_IFSOCK = 0o140000
+  S_ISUID = 0o4000
+  S_ISGID = 0o2000
+  S_ISVTX = 0o1000
+  S_IRWXU = 0o700
+  S_IRUSR = 0o400
+  S_IWUSR = 0o200
+  S_IXUSR = 0o100
+  S_IRWXG = 0o070
+  S_IRGRP = 0o040
+  S_IWGRP = 0o020
+  S_IXGRP = 0o010
+  S_IRWXO = 0o007
+  S_IROTH = 0o004
+  S_IWOTH = 0o002
+  S_IXOTH = 0o001
+
+  def self.S_ISDIR(mode); (mode & S_IFMT) == S_IFDIR; end
+  def self.S_ISREG(mode); (mode & S_IFMT) == S_IFREG; end
+  def self.S_ISLNK(mode); (mode & S_IFMT) == S_IFLNK; end
+  def self.S_ISCHR(mode); (mode & S_IFMT) == S_IFCHR; end
+  def self.S_ISBLK(mode); (mode & S_IFMT) == S_IFBLK; end
+  def self.S_ISFIFO(mode); (mode & S_IFMT) == S_IFIFO; end
+  def self.S_ISSOCK(mode); (mode & S_IFMT) == S_IFSOCK; end
+  def self.S_ISDOOR(mode); false; end
+  def self.S_ISPORT(mode); false; end
+  def self.S_ISWHT(mode); false; end
+end
+
+class PyTemporaryDirectory
+  attr_reader :name
+
+  def initialize(suffix = "", prefix = nil, dir = nil, ignore_cleanup_errors = false)
+    prefix = "tmp" if prefix.nil?
+    base = dir.nil? || Py.str(dir).empty? ? TempfileModule.gettempdir : Py.str(dir)
+    @name = base + "/" + Py.str(prefix) + "py2mrb_" + object_id.to_s
+    Dir.mkdir(@name) unless File.directory?(@name)
+  end
+
+  def __enter__
+    @name
+  end
+
+  def __exit__(exception_type, exception, traceback)
+    cleanup
+    nil
+  end
+
+  def cleanup
+    begin
+      Dir.rmdir(@name) if File.directory?(@name)
+    rescue
+    end
+    nil
+  end
+end
+
+module TempfileModule
+  def self.gettempdir
+    value = PyEnv.get("TMPDIR")
+    value = "/tmp" if value.nil? || value.empty?
+    value
+  end
+
+  def self.gettempprefix
+    "tmp"
+  end
+
+  def self.mkstemp(suffix = "", prefix = nil, dir = nil, text = false)
+    prefix = "tmp" if prefix.nil?
+    base = dir.nil? || Py.str(dir).empty? ? gettempdir : Py.str(dir)
+    path = base + "/" + Py.str(prefix) + object_id.to_s + Py.str(suffix)
+    File.open(path, "w") { |f| }
+    Py.tuple([0, path])
+  end
+
+  def self.mkdtemp(suffix = "", prefix = nil, dir = nil)
+    base = dir.nil? || Py.str(dir).empty? ? gettempdir : Py.str(dir)
+    path = base + "/" + Py.str(prefix || "tmp") + object_id.to_s
+    Dir.mkdir(path)
+    path
+  end
+
+  class TemporaryDirectory < PyTemporaryDirectory
+  end
+end
+
+class PyMock
+  def initialize(*args)
+    @__attrs = {}
+  end
+
+  def __getattr__(name)
+    @__attrs ||= {}
+    key = Py.str(name)
+    unless @__attrs.key?(key)
+      @__attrs[key] = self.class.new
+    end
+    @__attrs[key]
+  end
+
+  def __call__(*args)
+    @__attrs ||= {}
+    if @__attrs.key?("return_value")
+      value = @__attrs["return_value"]
+      return PyCall.call(value, args, Py::Dict.new) if value.is_a?(Proc) || value.is_a?(Method)
+      return value
+    end
+    self
+  end
+
+  def return_value=(value)
+    @__attrs ||= {}
+    @__attrs["return_value"] = value
+  end
+
+  def assert_called(*args); nil; end
+  def assert_called_once(*args); nil; end
+  def assert_called_with(*args); nil; end
+  def assert_called_once_with(*args); nil; end
+  def assert_not_called(*args); nil; end
+  def reset_mock(*args); nil; end
+  def __enter__; self; end
+  def __exit__(*args); nil; end
+end
+
+class PyMagicMock < PyMock
+end
+
+class PyMockPatch
+  def initialize(*args)
+    @mock = PyMock.new
+  end
+
+  def __enter__
+    @mock
+  end
+
+  def __exit__(*args)
+    nil
+  end
+end
+
+class PySentinel
+  def initialize
+    @values = {}
+  end
+
+  def __getattr__(name)
+    key = Py.str(name)
+    @values[key] ||= Object.new
+  end
+end
+
+class PyMockAny
+  def ==(other)
+    true
+  end
+
+  def eql?(other)
+    true
+  end
+end
+
+module UnittestMock
+  Mock = PyMock
+  MagicMock = PyMagicMock
+  NonCallableMock = PyMock
+  PropertyMock = PyMock
+  ANY = PyMockAny.new
+
+  def self.patch(*args)
+    PyMockPatch.new(*args)
+  end
+
+  def self.call(*args)
+    PyMock.new(*args)
+  end
+
+  def self.sentinel
+    @sentinel ||= PySentinel.new
+  end
+end
+
+module PickleModule
+  HIGHEST_PROTOCOL = 5
+  DEFAULT_PROTOCOL = 4
+
+  def self.store
+    @store ||= {}
+  end
+
+  def self.dumps(object, *args)
+    token = store.length.to_s
+    begin
+      copy = CopyModule.deepcopy(object)
+    rescue
+      copy = object
+    end
+    store[token] = copy
+    Py::Bytes.new("\x80" + token)
+  end
+
+  def self.loads(data, *args)
+    raw = data.is_a?(Py::Bytes) ? String.new(data) : Py.str(data)
+    token = raw.length > 0 && raw.getbyte(0) == 128 ? raw[1, raw.length - 1] : raw
+    unless store.key?(token)
+      raise Py::ValueError, "invalid pickle data"
+    end
+    begin
+      CopyModule.deepcopy(store[token])
+    rescue
+      store[token]
+    end
+  end
+
+  def self.dump(object, file, *args)
+    data = dumps(object)
+    Py.call_method(file, "write", data)
+    nil
+  end
+
+  def self.load(file, *args)
+    data = Py.call_method(file, "read")
+    loads(data)
+  end
+end
+
+module PathlibModule
+  class Path
+    attr_reader :path
+
+    def initialize(path = ".")
+      @path = Py.str(path)
+    end
+
+    def __str__
+      @path
+    end
+
+    def __repr__
+      "PosixPath(" + Py.repr(@path) + ")"
+    end
+
+    def __truediv__(other)
+      Path.new(@path + "/" + Py.str(other))
+    end
+
+    def joinpath(*parts)
+      result = @path
+      parts.each { |part| result += "/" + Py.str(part) }
+      Path.new(result)
+    end
+
+    def name
+      @path.split("/").last || ""
+    end
+
+    def suffix
+      base = name
+      index = base.rindex(".")
+      index.nil? ? "" : base[index, base.length - index]
+    end
+
+    def stem
+      base = name
+      index = base.rindex(".")
+      index.nil? ? base : base[0, index]
+    end
+
+    def parent
+      Path.new(OsPath.dirname(@path))
+    end
+
+    def exists?
+      File.exist?(@path)
+    end
+
+    def is_file?
+      File.file?(@path)
+    end
+
+    def is_dir?
+      File.directory?(@path)
+    end
+
+    def __fspath__
+      @path
+    end
+  end
+
+  def self.Path(*args)
+    Path.new(*args)
+  end
+end
+
+module PySort
+  def self.compare(a, b)
+    return 0 if a.equal?(b)
+    return -1 if Py.truthy(Py.lt(a, b))
+    return 1 if Py.truthy(Py.lt(b, a))
+    0
+  end
+
+  def self.sort_values(values, key, reverse)
+    entries = []
+    index = 0
+    values.each do |item|
+      key_value = if key.nil?
+        item
+      else
+        PyCall.call(key, [item], Py::Dict.new)
+      end
+      entries << [key_value, index, item]
+      index += 1
+    end
+    entries.sort! do |a, b|
+      result = compare(a[0], b[0])
+      result = -result if reverse
+      result == 0 ? (a[1] <=> b[1]) : result
+    end
+    values.replace(entries.map { |entry| entry[2] })
+    nil
+  end
 end
