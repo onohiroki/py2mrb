@@ -12027,21 +12027,37 @@ module RandomModule
     rand
   end
 
+  def self._randbelow(n)
+    if n.is_a?(Integer) && n <= 0x7fffffff
+      return rand(n)
+    end
+    bits = 0
+    tmp = n
+    while tmp > 0
+      bits += 1
+      tmp = tmp >> 1
+    end
+    loop do
+      r = getrandbits(bits)
+      return r if r < n
+    end
+  end
+
   def self.randrange(start, stop = nil, step = 1)
     if stop.nil?
       stop = start
       start = 0
     end
-    values = []
-    value = start
-    if step > 0
-      while value < stop
-        values << value
-        value += step
-      end
+    if step == 0
+      raise Py::ValueError, "zero step for randrange()"
     end
-    raise Py::ValueError, "empty range for randrange()" if values.empty?
-    values[rand(values.length)]
+    if step > 0
+      n = (stop - start + step - 1) / step
+    else
+      n = (start - stop - step - 1) / (-step)
+    end
+    raise Py::ValueError, "empty range for randrange()" if n <= 0
+    start + _randbelow(n) * step
   end
 
   def self.randint(a, b)
