@@ -8158,7 +8158,7 @@ module Py
       nil
     when "insert"
       raise Py::TypeError, "insert() takes exactly two arguments" unless args.length == 2
-      position = args[0]
+      position = ::PyIndexHelper.index(args[0])
       position += value.length if position < 0
       position = 0 if position < 0
       position = value.length if position > value.length
@@ -8166,8 +8166,10 @@ module Py
       nil
     when "pop"
       raise Py::TypeError, "pop() takes at most one argument" if args.length > 1
-      index = args.empty? ? value.length - 1 : args[0]
-      raise Py::IndexError, "pop index out of range" if value.empty?
+      index = args.empty? ? value.length - 1 : ::PyIndexHelper.index(args[0])
+      raise Py::IndexError, "pop from empty list" if value.empty?
+      index += value.length if index < 0
+      raise Py::IndexError, "pop index out of range" if index < 0 || index >= value.length
       value.delete_at(index)
     when "remove"
       raise Py::TypeError, "remove() takes exactly one argument" unless args.length == 1
