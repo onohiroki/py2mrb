@@ -107,7 +107,7 @@ module Py
         "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
         "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
         "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-        "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+        "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
         "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
       }[name]
       name = mapped unless mapped.nil?
@@ -6403,7 +6403,7 @@ module Py
       "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
       "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
       "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
       "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
     }[name]
     mapped_special = !mapped.nil?
@@ -7088,7 +7088,7 @@ module Py
       "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
       "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
       "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "to_i",
+      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
       "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
     }[name]
     name = mapped unless mapped.nil?
@@ -15493,17 +15493,14 @@ module PyIndexHelper
     end
     if Py.custom_method?(value, "__index__")
       result = value.__index__
-      if result.is_a?(Integer)
+      if result.is_a?(Integer) && !result.equal?(true) && !result.equal?(false)
         return result
       end
       if result.equal?(true) || result.equal?(false)
+        # DeprecationWarning in CPython; keep value for compatibility.
         return result ? 1 : 0
       end
       raise Py::TypeError, "__index__ returned non-int (type " + Py.class_name(result.class) + ")"
-    end
-    if Py.custom_method?(value, "__int__")
-      # operator.index does NOT fall back to __int__ in Python; only __index__
-      # but keep strict
     end
     raise Py::TypeError, "'" + Py.class_name(value.class) + "' object cannot be interpreted as an integer"
   end
