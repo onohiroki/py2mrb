@@ -11588,11 +11588,28 @@ module PyCall
   end
 
   def self.raise_from(exception, cause)
-    if exception.is_a?(Py::BaseException)
-      exception.py_cause = cause
-      exception.py_suppress_context = true
-      PyCall.annotate(exception)
+    if exception.is_a?(Class)
+      if exception <= Py::BaseException
+        exception = exception.new
+      else
+        raise Py::TypeError, "exceptions must derive from BaseException"
+      end
     end
+    unless exception.is_a?(Py::BaseException)
+      raise Py::TypeError, "exceptions must derive from BaseException"
+    end
+    if cause.nil?
+      exception.__cause__ = nil
+      exception.__suppress_context__ = true
+    elsif cause.is_a?(Py::BaseException)
+      exception.__cause__ = cause
+    else
+      raise Py::TypeError, "exception causes must derive from BaseException (or None)"
+    end
+    if exception.__context__.nil?
+      exception.__context__ = PyCall.current_exception
+    end
+    PyCall.annotate(exception)
     raise exception
   end
 
