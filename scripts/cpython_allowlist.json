@@ -14,6 +14,10 @@
       "status": "pass"
     },
     {
+      "module": "test_getopt",
+      "status": "pass"
+    },
+    {
       "module": "test_int_literal",
       "status": "pass"
     }

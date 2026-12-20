@@ -109,7 +109,7 @@ Baseline measured against CPython **3.13.7** (`Lib/test` top-level
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
 | Compile top-level tests as-is | 197 / 391 (50.4%) | dotted imports supported; profile exclusions, dynamic imports, and remaining gaps |
-| Tier C unittest run | 4 pass, 19 skip, 1 no tests, 173 fail (197 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 4 passing modules |
+| Tier C unittest run | 5 pass, 19 skip, 7 no tests, 166 fail (197 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 5 passing modules |
 
 Import syntax now covers dotted forms as well: `import a.b` binds the root
 module `a`, `import a.b as c` binds `c`, and submodule attributes and
@@ -180,8 +180,8 @@ compiler's syntax diagnostics, including positions.
 
 `scripts/cpython-tests.py` compiles and runs CPython test modules under the
 runtime shims. On CPython 3.13.7 it scans 391 top-level `test_*.py` files,
-compiles 197, and the allowlist currently verifies 4 passing modules:
-`test_colorsys`, `test_errno`, `test_generator_stop`, and
+compiles 197, and the allowlist currently verifies 5 passing modules:
+`test_colorsys`, `test_errno`, `test_generator_stop`, `test_getopt`, and
 `test_int_literal`. The expanded shims cover:
 
 - `unittest`: `TestCase`, assertion methods, `assertRaises` /
@@ -194,10 +194,11 @@ compiles 197, and the allowlist currently verifies 4 passing modules:
   `SkipTest`), `import_fresh_module`, big-memory/big-address-space skip
   decorators, and `check_syntax_error`;
 - standard-module shims: `contextlib`, `textwrap`, `platform`, `copy`,
-  `colorsys`, `collections.abc`, and `__future__`;
+  `colorsys`, `getopt`, `doctest`, `collections.abc`, and `__future__`;
 - CPython compatibility helpers: the builtin exception hierarchy, `__class__`,
-  `builtins.__dict__`, generator StopIteration chaining, and `sys.stdout`
-  routing for `print`.
+  `NotImplemented`, `builtins.__dict__`, truthiness-coerced internal rich
+  comparisons, generator StopIteration chaining, and `sys.stdout` routing for
+  `print`.
 
 The runner does not modify the test files. It:
 
@@ -220,6 +221,7 @@ The allowlist is module-level today:
     {"module": "test_colorsys", "status": "pass"},
     {"module": "test_errno", "status": "pass"},
     {"module": "test_generator_stop", "status": "pass"},
+    {"module": "test_getopt", "status": "pass"},
     {"module": "test_int_literal", "status": "pass"}
   ]
 }
