@@ -3134,6 +3134,7 @@ module Py
   end
 
   def self.sub(a, b)
+    return PyComplexOps.sub(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
     return a.difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     if !a.is_a?(Module)
       if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:-).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
@@ -3162,6 +3163,7 @@ module Py
   end
 
   def self.mul(a, b)
+    return PyComplexOps.mul(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
     if a.is_a?(Py::Bytes) && b.is_a?(Integer)
       a * b
     elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
@@ -3208,6 +3210,7 @@ module Py
   end
 
   def self.div(a, b)
+    return PyComplexOps.truediv(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
     if !a.is_a?(Module)
       if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:/).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
         # fall through to numeric handling
@@ -3528,6 +3531,7 @@ module Py
     unless rest.empty?
       return pow_mod(a, b, rest[0])
     end
+    return PyComplexOps.pow(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
     if !a.is_a?(Module)
       if a.is_a?(Numeric) && (begin; o=a.class.instance_method(:**).owner; o==Integer||o==Float||o==Numeric||o==Comparable; rescue; false; end)
         # fall through to numeric handling
@@ -3556,6 +3560,7 @@ module Py
   end
 
   def self.neg(a)
+    return PyComplexOps.neg(a) if a.is_a?(PyComplex)
     if custom_method?(a, "__neg__")
       return a.send("__neg__")
     end
@@ -3570,6 +3575,7 @@ module Py
   end
 
   def self.pos(a)
+    return PyComplexOps.pos(a) if a.is_a?(PyComplex)
     if custom_method?(a, "__pos__")
       return a.send("__pos__")
     end
@@ -3761,6 +3767,9 @@ module Py
   end
 
   def self.eq(a, b)
+    if a.is_a?(PyComplex) || b.is_a?(PyComplex)
+      return PyComplexOps.eq(a, b)
+    end
     if a.is_a?(Array) || b.is_a?(Array)
       return false unless a.is_a?(Array) && b.is_a?(Array)
       return true if a.equal?(b)
@@ -3845,6 +3854,9 @@ module Py
   end
 
   def self.ne(a, b)
+    if a.is_a?(PyComplex) || b.is_a?(PyComplex)
+      return !PyComplexOps.eq(a, b)
+    end
     a_custom_ne = custom_method?(a, "!=") && !a.is_a?(Numeric) && !a.is_a?(String) && !a.is_a?(Array) && !a.is_a?(Hash) && !a.is_a?(Symbol) && !a.nil? && !a.equal?(true) && !a.equal?(false) && !a.is_a?(Range) && !a.is_a?(Py::Tuple) && !a.is_a?(Py::Set) && !a.is_a?(Py::Dict)
     b_custom_ne = custom_method?(b, "!=") && !b.is_a?(Numeric) && !b.is_a?(String) && !b.is_a?(Array) && !b.is_a?(Hash) && !b.is_a?(Symbol) && !b.nil? && !b.equal?(true) && !b.equal?(false) && !b.is_a?(Range) && !b.is_a?(Py::Tuple) && !b.is_a?(Py::Set) && !b.is_a?(Py::Dict)
     a_custom_eq = custom_method?(a, "==") && !a.is_a?(Numeric) && !a.is_a?(String) && !a.is_a?(Array) && !a.is_a?(Hash) && !a.is_a?(Symbol) && !a.nil? && !a.equal?(true) && !a.equal?(false) && !a.is_a?(Range) && !a.is_a?(Py::Tuple) && !a.is_a?(Py::Set) && !a.is_a?(Py::Dict)
