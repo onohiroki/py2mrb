@@ -3198,11 +3198,14 @@ module Py
 
   def self.mul(a, b)
     return PyComplexOps.mul(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
-    if a.is_a?(Py::Bytes) && b.is_a?(Integer)
+    if a.is_a?(Py::Bytes) && (b.is_a?(Integer) || (!b.is_a?(Py::Bytes) && (begin; PyIndexHelper.index(b); true; rescue; false; end)))
+      b = PyIndexHelper.index(b) unless b.is_a?(Integer)
       a * b
-    elsif a.is_a?(Integer) && b.is_a?(Py::Bytes)
+    elsif b.is_a?(Py::Bytes) && (a.is_a?(Integer) || (!a.is_a?(Py::Bytes) && (begin; PyIndexHelper.index(a); true; rescue; false; end)))
+      a = PyIndexHelper.index(a) unless a.is_a?(Integer)
       b * a
-    elsif a.is_a?(String) && b.is_a?(Integer)
+    elsif a.is_a?(String) && (b.is_a?(Integer) || (!b.is_a?(String) && (begin; PyIndexHelper.index(b); true; rescue; false; end)))
+      b = PyIndexHelper.index(b) unless b.is_a?(Integer)
       b <= 0 ? "" : a * b
     elsif a.is_a?(Py::Set) || b.is_a?(Py::Set)
       raise Py::TypeError, "unsupported operand type(s) for *"
@@ -4531,27 +4534,7 @@ module Py
     return slice_bytes(value, sl) if value.is_a?(Py::Bytes)
     return slice_range(value, sl) if value.is_a?(Py::Range)
     length = len(value)
-    step = sl.step.nil? ? 1 : sl.step
-    raise Py::ValueError, "slice step cannot be zero" if step == 0
-
-    if step > 0
-      start = sl.start.nil? ? 0 : sl.start
-      stop = sl.stop.nil? ? length : sl.stop
-      start += length if start < 0
-      stop += length if stop < 0
-      start = 0 if start < 0
-      stop = 0 if stop < 0
-      start = length if start > length
-      stop = length if stop > length
-    else
-      start = sl.start.nil? ? length - 1 : sl.start
-      stop = sl.stop.nil? ? -1 : sl.stop
-      start += length if start < 0
-      stop += length if stop < 0 && !sl.stop.nil?
-      start = length - 1 if start >= length
-      start = -1 if start < -1
-      stop = -1 if stop < -1
-    end
+    start, stop, step = slice_indices(length, sl)
 
     result = []
     index = start
@@ -4779,10 +4762,39 @@ module Py
     if value.is_a?(Py::Bytes)
       raise Py::TypeError, "'bytes' object does not support item deletion"
     end
+    if value.is_a?(String) || value.is_a?(Py::Tuple)
+      if index.is_a?(Py::Slice)
+        raise Py::TypeError, "'" + class_name(value.class) + "' object does not support item deletion"
+      end
+    end
     if value.is_a?(Py::Dict)
       return value.delete(index)
     end
     if value.is_a?(Array)
+      if index.is_a?(Py::Slice)
+        start, stop, step = slice_indices(value.length, index)
+        if step == 1
+          start = 0 if start < 0
+          stop = start if stop < start
+          value.slice!(start, stop - start)
+          return nil
+        end
+        indices = []
+        idx = start
+        if step > 0
+          while idx < stop
+            indices << idx
+            idx += step
+          end
+        else
+          while idx > stop
+            indices << idx
+            idx += step
+          end
+        end
+        indices.sort.reverse_each { |i| value.delete_at(i) }
+        return nil
+      end
       unless index.is_a?(Integer)
         begin
           index = PyIndexHelper.index(index)
