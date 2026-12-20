@@ -28,6 +28,10 @@
     {
       "module": "test_int_literal",
       "status": "pass"
+    },
+    {
+      "module": "test_pow",
+      "status": "pass"
     }
   ]
 }

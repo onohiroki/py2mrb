@@ -108,8 +108,8 @@ Baseline measured against CPython **3.13.7** (`Lib/test` top-level
 | Stage | Result | Notes |
 | --- | --- | --- |
 | Parse | 1,049 / 1,049 (100%) | every file `ast.parse` accepts |
-| Compile top-level tests as-is | 238 / 391 (60.9%) | dotted imports and general class bodies supported; profile exclusions, dynamic imports, and remaining gaps |
-| Tier C unittest run | 7 pass, 22 skip, 7 no tests, 202 fail (238 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 7 passing modules |
+| Compile top-level tests as-is | 260 / 391 (66.5%) | dotted imports and general class bodies supported; profile exclusions, dynamic imports, and remaining gaps |
+| Tier C unittest run | 8 pass, 22 skip, 7 no tests, 223 fail (260 compiled / 391 scanned) | `scripts/cpython_allowlist.json` verifies the 8 passing modules |
 
 Import syntax now covers dotted forms as well: `import a.b` binds the root
 module `a`, `import a.b as c` binds `c`, and submodule attributes and
@@ -180,10 +180,10 @@ compiler's syntax diagnostics, including positions.
 
 `scripts/cpython-tests.py` compiles and runs CPython test modules under the
 runtime shims. On CPython 3.13.7 it scans 391 top-level `test_*.py` files,
-compiles 238, and the allowlist currently verifies 7 passing modules:
+compiles 260, and the allowlist currently verifies 8 passing modules:
 `test_bisect`, `test_colorsys`, `test_contains`, `test_errno`,
-`test_generator_stop`, `test_getopt`, and `test_int_literal`. The expanded
-shims cover:
+`test_generator_stop`, `test_getopt`, `test_int_literal`, and `test_pow`.
+The expanded shims cover:
 
 - `unittest`: `TestCase`, assertion methods, `assertRaises` /
   `assertRaisesRegex`, `setUp`/`tearDown`, `addCleanup`/`doCleanups`,
@@ -196,13 +196,15 @@ shims cover:
   decorators, and `check_syntax_error`;
 - standard-module shims: `contextlib`, `textwrap`, `platform`, `copy`,
   `colorsys`, `getopt`, `doctest`, `collections.abc`, `__future__`, `warnings`,
-  `weakref`, `stat`, `tempfile`, `pickle`, `pathlib`, and `unittest.mock`;
+  `weakref`, `stat`, `tempfile`, `pickle`, `pathlib`, `importlib`, `fnmatch`,
+  and `unittest.mock`;
 - CPython compatibility helpers: the builtin exception hierarchy, `__class__`,
   `NotImplemented`, `builtins.__dict__`, truthiness-coerced internal rich
   comparisons, generator StopIteration chaining, and `sys.stdout` routing for
   `print`;
 - compiler widenings: general statements and nested classes in class bodies,
-  starred displays and assignments, dict unpacking, and limited star imports.
+  starred displays and assignments, dict unpacking, limited star imports, and
+  basic `complex` literals/builtins.
 
 The runner does not modify the test files. It:
 
@@ -228,7 +230,8 @@ The allowlist is module-level today:
     {"module": "test_errno", "status": "pass"},
     {"module": "test_generator_stop", "status": "pass"},
     {"module": "test_getopt", "status": "pass"},
-    {"module": "test_int_literal", "status": "pass"}
+    {"module": "test_int_literal", "status": "pass"},
+    {"module": "test_pow", "status": "pass"}
   ]
 }
 ```
