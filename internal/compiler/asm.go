@@ -67,18 +67,22 @@ func (a *assembler) jmp(l label) {
 	if a.err != nil {
 		return
 	}
-	start := len(a.code)
 	a.emit(bytecode.OpJMP, 0)
-	a.fixups = append(a.fixups, fixup{pos: start + 1, base: start + 3, label: l})
+	if a.err != nil {
+		return
+	}
+	a.fixups = append(a.fixups, fixup{pos: len(a.code) - 2, base: len(a.code), label: l})
 }
 
 func (a *assembler) jmpuw(l label) {
 	if a.err != nil {
 		return
 	}
-	start := len(a.code)
 	a.emit(bytecode.OpJMPUW, 0)
-	a.fixups = append(a.fixups, fixup{pos: start + 1, base: start + 3, label: l})
+	if a.err != nil {
+		return
+	}
+	a.fixups = append(a.fixups, fixup{pos: len(a.code) - 2, base: len(a.code), label: l})
 }
 
 func (a *assembler) addCatch(typ uint8, begin, end, target label) {
@@ -89,9 +93,13 @@ func (a *assembler) jmpIf(op bytecode.Opcode, reg int, l label) {
 	if a.err != nil {
 		return
 	}
-	start := len(a.code)
 	a.emit(op, uint32(reg), 0)
-	a.fixups = append(a.fixups, fixup{pos: start + 2, base: start + 4, label: l})
+	if a.err != nil {
+		return
+	}
+	// The register operand may carry an EXT prefix, so the trailing jump
+	// offset is not at a fixed offset from the instruction start.
+	a.fixups = append(a.fixups, fixup{pos: len(a.code) - 2, base: len(a.code), label: l})
 }
 
 func (a *assembler) patch() error {
