@@ -8381,7 +8381,11 @@ module Py
   end
 
   def self.chr(value)
+    value = PyIndexHelper.index(value)
+    raise Py::ValueError, "chr() arg not in range(0x110000)" if value < 0 || value > 0x10FFFF
     value.chr
+  rescue Py::Exception => e
+    raise e
   rescue RangeError
     raise Py::ValueError, "chr() arg not in range(0x110000)"
   end
@@ -8409,19 +8413,19 @@ module Py
   end
 
   def self.hex(value)
-    number = value.to_i
+    number = PyIndexHelper.index(value)
     return "-0x" + (-number).to_s(16) if number < 0
     "0x" + number.to_s(16)
   end
 
   def self.oct(value)
-    number = value.to_i
+    number = PyIndexHelper.index(value)
     return "-0o" + (-number).to_s(8) if number < 0
     "0o" + number.to_s(8)
   end
 
   def self.bin(value)
-    number = value.to_i
+    number = PyIndexHelper.index(value)
     return "-0b" + (-number).to_s(2) if number < 0
     "0b" + number.to_s(2)
   end
