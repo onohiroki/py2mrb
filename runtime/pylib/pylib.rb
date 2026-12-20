@@ -3033,7 +3033,11 @@ module Py
 
   def self.imul(a, b)
     if a.is_a?(Array)
-      a.replace(a * b)
+      bi = b.is_a?(Integer) ? b : (begin; PyIndexHelper.index(b); rescue; nil; end)
+      if bi.nil?
+        raise Py::TypeError, "can't multiply sequence by non-int of type '" + Py.class_name(b.class) + "'"
+      end
+      a.replace(a * bi)
       return a
     end
     augmented(a, b, "mul", "__imul__")
@@ -3207,6 +3211,9 @@ module Py
     elsif a.is_a?(String) && (b.is_a?(Integer) || (!b.is_a?(String) && (begin; PyIndexHelper.index(b); true; rescue; false; end)))
       b = PyIndexHelper.index(b) unless b.is_a?(Integer)
       b <= 0 ? "" : a * b
+    elsif b.is_a?(String) && (a.is_a?(Integer) || (!a.is_a?(String) && (begin; PyIndexHelper.index(a); true; rescue; false; end)))
+      a = PyIndexHelper.index(a) unless a.is_a?(Integer)
+      a <= 0 ? "" : b * a
     elsif a.is_a?(Py::Set) || b.is_a?(Py::Set)
       raise Py::TypeError, "unsupported operand type(s) for *"
     elsif a.is_a?(Py::Tuple)
@@ -15689,6 +15696,24 @@ end
 class Integer
   def __index__
     self
+  end
+end
+
+class Array
+  def __getitem__(index)
+    Py.getitem(self, index)
+  end
+
+  def __setitem__(index, value)
+    Py.setitem(self, index, value)
+  end
+
+  def __delitem__(index)
+    Py.delitem(self, index)
+  end
+
+  def __imul__(other)
+    Py.imul(self, other)
   end
 end
 
