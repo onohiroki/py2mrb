@@ -4844,15 +4844,9 @@ module Py
     if a.nil?
       raise Py::TypeError, "range expected at least 1 argument, got 0"
     end
-    [a, b, c].each do |value|
-      next if value.nil?
-      unless value.is_a?(Integer) || value.equal?(true) || value.equal?(false)
-        raise Py::TypeError, "'" + class_name(value.class) + "' object cannot be interpreted as an integer"
-      end
-    end
-    a = num(a)
-    b = num(b) unless b.nil?
-    c = num(c) unless c.nil?
+    a = PyIndexHelper.index(a)
+    b = b.nil? ? nil : PyIndexHelper.index(b)
+    c = c.nil? ? nil : PyIndexHelper.index(c)
     if b.nil? && c.nil?
       return Py::Range.new(0, a, 1)
     elsif c.nil?
