@@ -167,6 +167,10 @@ func (c *Compiler) compileName(s *scope, name string, dst int) {
 		}
 	}
 	if slot, ok := s.locals[name]; ok {
+		if s.boundLocals[name] {
+			s.emitMove(dst, slot)
+			return
+		}
 		value := s.alloc(1)
 		s.emitMove(value, slot)
 		c.loadChecked(s, value, name, dst)

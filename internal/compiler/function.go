@@ -233,6 +233,23 @@ func (c *Compiler) compileFunction(parent *scope, def *ast.FunctionDef, inClass 
 	}
 	_ = blockSlot
 
+	// Parameters are always bound by the binder below.
+	if selfName != "" {
+		s.boundLocals[selfName] = true
+	}
+	for _, param := range params {
+		s.boundLocals[param.Arg] = true
+	}
+	for _, param := range kwOnly {
+		s.boundLocals[param.Arg] = true
+	}
+	if restParam != nil && restParam.Arg != "" {
+		s.boundLocals[restParam.Arg] = true
+	}
+	if kwArg != nil && kwArg.Arg != "" {
+		s.boundLocals[kwArg.Arg] = true
+	}
+
 	// Every function receives its positional arguments as a rest array and
 	// binds them here. This keeps calls with *args/**kwargs, keyword-only
 	// parameters, and dynamic targets on one calling convention.

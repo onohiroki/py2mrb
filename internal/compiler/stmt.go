@@ -142,14 +142,18 @@ func (c *Compiler) compileIf(s *scope, e *ast.If) {
 	elseLabel := s.asm.newLabel()
 	endLabel := s.asm.newLabel()
 	s.asm.jmpIf(bytecode.OpJMPNOT, truth, elseLabel)
+	s.condDepth++
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
+	s.condDepth--
 	s.asm.jmp(endLabel)
 	s.asm.bind(elseLabel)
+	s.condDepth++
 	for _, stmt := range e.OrElse {
 		c.compileStmt(s, stmt)
 	}
+	s.condDepth--
 	s.asm.bind(endLabel)
 }
 
@@ -168,16 +172,20 @@ func (c *Compiler) compileWhile(s *scope, e *ast.While) {
 		breakTarget = loopEnd
 	}
 	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start, ensureDepth: s.ensureDepth})
+	s.condDepth++
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
+	s.condDepth--
 	s.loops = s.loops[:len(s.loops)-1]
 	s.asm.jmp(start)
 	s.asm.bind(loopEnd)
 	if len(e.OrElse) > 0 {
+		s.condDepth++
 		for _, stmt := range e.OrElse {
 			c.compileStmt(s, stmt)
 		}
+		s.condDepth--
 		s.asm.bind(after)
 	}
 }
@@ -212,16 +220,20 @@ func (c *Compiler) compileFor(s *scope, e *ast.For) {
 		breakTarget = loopEnd
 	}
 	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: start, ensureDepth: s.ensureDepth})
+	s.condDepth++
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
 	}
+	s.condDepth--
 	s.loops = s.loops[:len(s.loops)-1]
 	s.asm.jmp(start)
 	s.asm.bind(loopEnd)
 	if len(e.OrElse) > 0 {
+		s.condDepth++
 		for _, stmt := range e.OrElse {
 			c.compileStmt(s, stmt)
 		}
+		s.condDepth--
 		s.asm.bind(after)
 	}
 }
@@ -267,6 +279,9 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 		}
 		if slot, ok := s.locals[t.Id]; ok {
 			s.emitMove(slot, value)
+			if s.condDepth == 0 {
+				s.boundLocals[t.Id] = true
+			}
 			return
 		}
 		if s.globalNames[t.Id] || s.kind == scopeTop || s.kind == scopeClass || s.info.globals[t.Id] {
@@ -286,6 +301,9 @@ func (c *Compiler) assignTarget(s *scope, target ast.Expr, value int, inClass bo
 			return
 		}
 		s.emitMove(s.locals[t.Id], value)
+		if s.condDepth == 0 {
+			s.boundLocals[t.Id] = true
+		}
 	case *ast.Attribute:
 		if name, ok := t.Value.(*ast.Name); ok {
 			if target, ok := s.aliasTarget(name.Id); ok {

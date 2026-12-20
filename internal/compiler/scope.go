@@ -44,11 +44,12 @@ type scope struct {
 	irep *bytecode.Irep
 	asm  *assembler
 
-	locals     map[string]int
-	localNames []string
-	nlocals    int
-	sp         int
-	maxsp      int
+	locals      map[string]int
+	boundLocals map[string]bool
+	localNames  []string
+	nlocals     int
+	sp          int
+	maxsp       int
 
 	// selfName is the Python parameter bound to R0 in an instance method.
 	selfName string
@@ -73,6 +74,7 @@ type scope struct {
 
 	loops        []loopInfo
 	ensureDepth  int
+	condDepth    int
 	withManagers []withManager
 	finallyStack []finallyBlock
 	lines        []bytecode.DebugLine
@@ -86,6 +88,7 @@ func (c *Compiler) newScope(parent *scope, kind scopeKind) *scope {
 		irep:          &bytecode.Irep{},
 		asm:           newAssembler(),
 		locals:        make(map[string]int),
+		boundLocals:   make(map[string]bool),
 		globalNames:   make(map[string]bool),
 		nonlocalNames: make(map[string]bool),
 		classAttrs:    make(map[string]bool),
