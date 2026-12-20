@@ -725,6 +725,17 @@ func (c *Compiler) compileNameCall(s *scope, fn *ast.Name, args []ast.Expr, dst 
 			return
 		}
 		if !s.info.globals[name] && c.isBuiltin(name) {
+			if name == "slice" {
+				base := s.alloc(1 + len(args))
+				c.loadPyModule(s, base)
+				s.emit(bytecode.OpGETMCNST, uint32(base), s.sym("Slice"))
+				for i, arg := range args {
+					c.compileExpr(s, arg, base+1+i)
+				}
+				s.emit(bytecode.OpSEND, uint32(base), s.sym("new"), uint32(len(args)))
+				s.emitMove(dst, base)
+				return
+			}
 			if name == "super" && len(args) == 0 && s.kind == scopeMethod {
 				clsScope := s.parent
 				for clsScope != nil && clsScope.kind != scopeClass {

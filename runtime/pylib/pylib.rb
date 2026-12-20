@@ -312,10 +312,22 @@ module Py
   class Slice
     attr_reader :start, :stop, :step
 
-    def initialize(start, stop, step)
-      @start = start
-      @stop = stop
-      @step = step
+    def initialize(*args)
+      if args.length == 1
+        @start = nil
+        @stop = args[0]
+        @step = nil
+      elsif args.length == 2
+        @start = args[0]
+        @stop = args[1]
+        @step = nil
+      elsif args.length == 3
+        @start = args[0]
+        @stop = args[1]
+        @step = args[2]
+      else
+        raise Py::TypeError, "slice expected at most 3 arguments, got " + args.length.to_s
+      end
     end
 
     def ==(other)
