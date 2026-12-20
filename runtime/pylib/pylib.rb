@@ -15040,7 +15040,7 @@ module WeakrefModule
     end
 
     def include?(item)
-      @items.include?(item)
+      @items.any? { |value| value.equal?(item) || Py.truthy(Py.eq(value, item)) }
     end
   end
 
