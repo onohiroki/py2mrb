@@ -289,7 +289,7 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 ## 必要条件
 
 - Go 1.24.6 以上
-- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.3.2（`gomrbc`）
+- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.3.4（`gomrbc`）
 - CPython テストスイートの検証にのみ Python 3.13 以上（ビルドと生成
   プログラムの実行には不要）
 - 実行テスト用に `go-mrbvm` v0.3.0

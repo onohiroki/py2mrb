@@ -145,7 +145,7 @@ The `META` payload is UTF-8 `key=value` text starting with the format line
 rite-meta/1
 language=python
 compiler=py2mrb
-compiler_version=0.3.2
+compiler_version=0.3.4
 requires=pylib
 embedded=pylib
 module=rayweave
