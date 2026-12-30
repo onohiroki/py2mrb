@@ -4328,6 +4328,9 @@ module Py
   end
 
   def self.len(value)
+    if value.is_a?(Array) || value.is_a?(Hash)
+      return value.length
+    end
     if value.is_a?(NamedTupleBase)
       value.length
     elsif value.is_a?(Py::MemoryView)
@@ -4336,8 +4339,7 @@ module Py
       value.bytesize
     elsif value.is_a?(Py::Dict) || value.is_a?(Py::Tuple) ||
        value.is_a?(Py::Set) || value.is_a?(Py::Range) ||
-       value.is_a?(Py::View) ||
-       value.is_a?(Array) || value.is_a?(Hash)
+       value.is_a?(Py::View)
       value.length
     elsif value.is_a?(String)
       char_length(value)
@@ -4354,7 +4356,24 @@ module Py
   end
 
   def self.char_length(value)
-    utf8_chars(value).length
+    count = 0
+    index = 0
+    size = value.bytesize
+    while index < size
+      byte = value.getbyte(index)
+      if byte < 0x80
+        width = 1
+      elsif byte < 0xE0
+        width = 2
+      elsif byte < 0xF0
+        width = 3
+      else
+        width = 4
+      end
+      count += 1
+      index += width
+    end
+    count
   end
 
   def self.char_at(value, index)
