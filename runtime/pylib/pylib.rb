@@ -4702,6 +4702,13 @@ module Py
   end
 
   def self.getitem(value, index)
+    if value.is_a?(Array) && !value.is_a?(NamedTupleBase) && index.is_a?(Integer)
+      idx = index
+      len = value.length
+      idx += len if idx < 0
+      raise Py::IndexError, "list index out of range" if idx < 0 || idx >= len
+      return value[idx]
+    end
     if index.equal?(true)
       index = 1
     elsif index.equal?(false)
@@ -4810,6 +4817,14 @@ module Py
   end
 
   def self.setitem(value, index, item)
+    if value.is_a?(Array) && index.is_a?(Integer)
+      idx = index
+      len = value.length
+      idx += len if idx < 0
+      raise Py::IndexError, "list assignment index out of range" if idx < 0 || idx >= len
+      value[idx] = item
+      return item
+    end
     if value.is_a?(Py::MemoryView)
       return value[index] = item
     end
