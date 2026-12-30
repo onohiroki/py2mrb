@@ -6822,6 +6822,9 @@ module Py
         end
       end
     end
+    if value.is_a?(Py::Range)
+      return value.each
+    end
     if value.respond_to?(:each) && !value.is_a?(String)
       return to_array(value).each
     end
@@ -11600,13 +11603,15 @@ module PyCall
     owner != Object && owner != Kernel && owner != BasicObject
   end
 
-  def self.next_item(iterator)
+  def self.next_item(iterator, pair)
     begin
-      value = Py.next(iterator)
-      return Py.tuple([true, value])
+      pair[1] = Py.next(iterator)
+      pair[0] = true
     rescue Py::StopIteration
-      return Py.tuple([false, nil])
+      pair[0] = false
+      pair[1] = nil
     end
+    pair[0]
   end
 
   def self.raise_from(exception, cause)
