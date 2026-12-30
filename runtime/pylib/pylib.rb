@@ -11670,6 +11670,13 @@ module PyCall
     pair[0]
   end
 
+  def self.range_parts(range_obj)
+    return nil unless range_obj.is_a?(Py::Range)
+    step = range_obj.step
+    return nil if step == 0
+    [range_obj.first, range_obj.last, step]
+  end
+
   def self.raise_from(exception, cause)
     if exception.is_a?(Class)
       if exception <= Py::BaseException

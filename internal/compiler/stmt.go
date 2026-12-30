@@ -208,6 +208,27 @@ func (c *Compiler) compileWhile(s *scope, e *ast.While) {
 }
 
 func (c *Compiler) compileFor(s *scope, e *ast.For) {
+	if call, ok := e.Iter.(*ast.Call); ok {
+		if name, ok := call.Func.(*ast.Name); ok {
+			_, isLocal := s.locals[name.Id]
+			if !isLocal && !s.info.globals[name.Id] && name.Id == "range" && c.isBuiltin("range") && len(call.Keywords) == 0 {
+				if _, isAlias := s.aliasTarget(name.Id); !isAlias {
+					hasStarred := false
+					for _, arg := range call.Args {
+						if _, ok := arg.(*ast.Starred); ok {
+							hasStarred = true
+							break
+						}
+					}
+					if !hasStarred && len(call.Args) >= 1 && len(call.Args) <= 3 {
+						c.compileRangeFor(s, e, call.Args)
+						return
+					}
+				}
+			}
+		}
+	}
+
 	iterable := s.alloc(1)
 	c.compileExpr(s, e.Iter, iterable)
 	iterator := s.alloc(1)
@@ -240,6 +261,106 @@ func (c *Compiler) compileFor(s *scope, e *ast.For) {
 	s.condDepth--
 	s.loops = s.loops[:len(s.loops)-1]
 	s.asm.jmp(start)
+	s.asm.bind(loopEnd)
+	if len(e.OrElse) > 0 {
+		s.condDepth++
+		for _, stmt := range e.OrElse {
+			c.compileStmt(s, stmt)
+		}
+		s.condDepth--
+		s.asm.bind(after)
+	}
+}
+
+func (c *Compiler) compileRangeFor(s *scope, e *ast.For, args []ast.Expr) {
+	argRegs := make([]int, len(args))
+	for i, a := range args {
+		argRegs[i] = s.alloc(1)
+		c.compileExpr(s, a, argRegs[i])
+	}
+	rangeObj := s.alloc(1)
+	base := s.alloc(1 + len(argRegs))
+	c.loadPyModule(s, base)
+	for i, r := range argRegs {
+		s.emitMove(base+1+i, r)
+	}
+	s.emit(bytecode.OpSEND, uint32(base), s.sym("range"), uint32(len(argRegs)))
+	s.emitMove(rangeObj, base)
+
+	parts := s.alloc(1)
+	c.emitModuleCall(s, "PyCall", "range_parts", []int{rangeObj}, parts)
+	zero := s.alloc(1)
+	s.emit(bytecode.OpLOADI_0, uint32(zero))
+	one := s.alloc(1)
+	s.emit(bytecode.OpLOADI_1, uint32(one))
+	two := s.alloc(1)
+	c.compileInteger(s, two, 2)
+
+	startVal := s.alloc(1)
+	stopVal := s.alloc(1)
+	stepVal := s.alloc(1)
+	c.emitPyCall(s, "getitem", []int{parts, zero}, startVal)
+	c.emitPyCall(s, "getitem", []int{parts, one}, stopVal)
+	c.emitPyCall(s, "getitem", []int{parts, two}, stepVal)
+
+	item := s.alloc(1)
+	s.emitMove(item, startVal)
+
+	loopStart := s.asm.newLabel()
+	loopEnd := s.asm.newLabel()
+	after := s.asm.newLabel()
+	contLabel := s.asm.newLabel()
+	posCond := s.asm.newLabel()
+	negCond := s.asm.newLabel()
+	bodyLabel := s.asm.newLabel()
+
+	s.asm.bind(loopStart)
+	// if step > 0 goto posCond else goto negCond
+	stepPos := s.alloc(2)
+	s.emitMove(stepPos, stepVal)
+	s.emit(bytecode.OpLOADI_0, uint32(stepPos+1))
+	s.emit(bytecode.OpGT, uint32(stepPos))
+	s.asm.jmpIf(bytecode.OpJMPIF, stepPos, posCond)
+	s.asm.jmp(negCond)
+
+	s.asm.bind(posCond)
+	cond := s.alloc(2)
+	s.emitMove(cond, item)
+	s.emitMove(cond+1, stopVal)
+	s.emit(bytecode.OpLT, uint32(cond))
+	s.asm.jmpIf(bytecode.OpJMPNOT, cond, loopEnd)
+	s.asm.jmp(bodyLabel)
+
+	s.asm.bind(negCond)
+	cond2 := s.alloc(2)
+	s.emitMove(cond2, item)
+	s.emitMove(cond2+1, stopVal)
+	s.emit(bytecode.OpGT, uint32(cond2))
+	s.asm.jmpIf(bytecode.OpJMPNOT, cond2, loopEnd)
+
+	s.asm.bind(bodyLabel)
+	c.assignTarget(s, e.Target, item, false)
+
+	breakTarget := after
+	if len(e.OrElse) == 0 {
+		breakTarget = loopEnd
+	}
+	s.loops = append(s.loops, loopInfo{breakTarget: breakTarget, continueTarget: contLabel, ensureDepth: s.ensureDepth})
+	s.condDepth++
+	for _, stmt := range e.Body {
+		c.compileStmt(s, stmt)
+	}
+	s.condDepth--
+	s.loops = s.loops[:len(s.loops)-1]
+
+	s.asm.bind(contLabel)
+	incr := s.alloc(2)
+	s.emitMove(incr, item)
+	s.emitMove(incr+1, stepVal)
+	s.emit(bytecode.OpADD, uint32(incr))
+	s.emitMove(item, incr)
+	s.asm.jmp(loopStart)
+
 	s.asm.bind(loopEnd)
 	if len(e.OrElse) > 0 {
 		s.condDepth++
