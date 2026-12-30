@@ -3170,6 +3170,12 @@ module Py
 
 
   def self.add(a, b)
+    if a.is_a?(Integer)
+      return a + b if b.is_a?(Integer)
+      return a + b if b.is_a?(Float)
+    elsif a.is_a?(Float)
+      return a + b if b.is_a?(Integer) || b.is_a?(Float)
+    end
     begin
       add_impl(a, b)
     rescue Py::Exception => error
@@ -3238,6 +3244,12 @@ module Py
   end
 
   def self.sub(a, b)
+    if a.is_a?(Integer)
+      return a - b if b.is_a?(Integer)
+      return a - b if b.is_a?(Float)
+    elsif a.is_a?(Float)
+      return a - b if b.is_a?(Integer) || b.is_a?(Float)
+    end
     return PyComplexOps.sub(a, b) if a.is_a?(PyComplex) || b.is_a?(PyComplex)
     return a.difference(b) if a.is_a?(Py::Set) && b.is_a?(Py::Set)
     if !a.is_a?(Module)
@@ -3895,6 +3907,12 @@ module Py
   end
 
   def self.eq(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a == b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return a == b
+    end
     if a.is_a?(PyComplex) || b.is_a?(PyComplex)
       return PyComplexOps.eq(a, b)
     end
@@ -3982,6 +4000,12 @@ module Py
   end
 
   def self.ne(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a != b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return a != b
+    end
     if a.is_a?(PyComplex) || b.is_a?(PyComplex)
       return !PyComplexOps.eq(a, b)
     end
@@ -4039,6 +4063,14 @@ module Py
   end
 
   def self.lt(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a < b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return false if a.is_a?(Float) && a.nan?
+      return false if b.is_a?(Float) && b.nan?
+      return a < b
+    end
     if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
        (b.is_a?(Array) || b.is_a?(Py::Tuple))
       unless (a.is_a?(Array) && b.is_a?(Array)) ||
@@ -4077,6 +4109,14 @@ module Py
   end
 
   def self.le(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a <= b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return false if a.is_a?(Float) && a.nan?
+      return false if b.is_a?(Float) && b.nan?
+      return a <= b
+    end
     if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
        (b.is_a?(Array) || b.is_a?(Py::Tuple))
       unless (a.is_a?(Array) && b.is_a?(Array)) ||
@@ -4115,6 +4155,14 @@ module Py
   end
 
   def self.gt(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a > b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return false if a.is_a?(Float) && a.nan?
+      return false if b.is_a?(Float) && b.nan?
+      return a > b
+    end
     if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
        (b.is_a?(Array) || b.is_a?(Py::Tuple))
       unless (a.is_a?(Array) && b.is_a?(Array)) ||
@@ -4153,6 +4201,14 @@ module Py
   end
 
   def self.ge(a, b)
+    if a.is_a?(Integer) && b.is_a?(Integer)
+      return a >= b
+    end
+    if (a.is_a?(Integer) || a.is_a?(Float)) && (b.is_a?(Integer) || b.is_a?(Float))
+      return false if a.is_a?(Float) && a.nan?
+      return false if b.is_a?(Float) && b.nan?
+      return a >= b
+    end
     if (a.is_a?(Array) || a.is_a?(Py::Tuple)) ||
        (b.is_a?(Array) || b.is_a?(Py::Tuple))
       unless (a.is_a?(Array) && b.is_a?(Array)) ||
