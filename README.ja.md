@@ -289,10 +289,10 @@ py2mrb は再利用しません。共有する契約は `bytecode` パッケー�
 ## 必要条件
 
 - Go 1.24.6 以上
-- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.3.4（`gomrbc`）
+- `runtime/pylib/pylib.mrb` のビルドに `go-mrbc` v0.4.0（`gomrbc`）
 - CPython テストスイートの検証にのみ Python 3.13 以上（ビルドと生成
   プログラムの実行には不要）
-- 実行テスト用に `go-mrbvm` v0.3.0
+- 実行テスト用に `go-mrbvm` v0.4.0
 - 参照テスト用に mruby 4.1.1（`mruby`、`mrbc`）
 - 大きな `int` を扱う場合は多倍長整数対応 VM（`go-mrbvm` は対応。C mruby
   は bigint gem が必要）

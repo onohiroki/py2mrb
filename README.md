@@ -345,10 +345,10 @@ py2mrb/
 ## Requirements
 
 - Go 1.24.6 or newer
-- `go-mrbc` v0.3.4 (`gomrbc`) to build `runtime/pylib/pylib.mrb`
+- `go-mrbc` v0.4.0 (`gomrbc`) to build `runtime/pylib/pylib.mrb`
 - Python 3.13 or newer **only** for the CPython test-suite conformance gate
   (the build and compiled programs do not need Python)
-- `go-mrbvm` v0.3.0 for execution tests
+- `go-mrbvm` v0.4.0 for execution tests
 - mruby 4.1.1 (`mruby`, `mrbc`) for reference tests
 - A VM with arbitrary-precision integers for large Python `int` values
   (`go-mrbvm` supports them; C mruby needs the bigint gem)

@@ -1,6 +1,6 @@
 github.com/ludo-technologies/grove v0.0.0-20260712160838-e7b607824808 h1:O990NJJszAnfcvDHUjFcHxYNQ+4gOMgLBSokekFVOEg=
 github.com/ludo-technologies/grove v0.0.0-20260712160838-e7b607824808/go.mod h1:PhblkF+jQZRUQ8xBtmwWuhlDzWHV2zgjg4KzjGilerM=
-github.com/onohiroki/go-mrbc v0.3.4 h1:eBA/tkbYX6kHKCrpxsOh/krRktiEd9X9i3jK8WZBEts=
-github.com/onohiroki/go-mrbc v0.3.4/go.mod h1:jq4YuYaTQcra6SjfZD+kU3PtdJoZe+cZkUUOEj9Ev1Q=
+github.com/onohiroki/go-mrbc v0.4.0 h1:CX0hu8qPg6P2MYr1WHNDcYkE4UUugVkBsSVySoWx0RQ=
+github.com/onohiroki/go-mrbc v0.4.0/go.mod h1:7zDyHOflUIaudx036694yMWSNiTLzzTDkcKseX2Vd1w=
 golang.org/x/text v0.21.0 h1:zyQAAkrwaneQ066sspRyJaG9VNi/YJ1NfzcGB3hZ/qo=
 golang.org/x/text v0.21.0/go.mod h1:4IBbMaMmOPCJ8SecivzSH54+73PCFmPWxNTLm+vZkEQ=
