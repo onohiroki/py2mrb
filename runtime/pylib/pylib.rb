@@ -7160,6 +7160,18 @@ module Py
     if object.is_a?(Py::Dict) && name == "__delitem__"
       return object.delete(args[0])
     end
+    if name.is_a?(String) && !PY_DUNDER_MAP.key?(name) && name != "send" && name != "throw" &&
+       !object.is_a?(Module) && !object.is_a?(PyGenerator) && !object.is_a?(Enumerator) &&
+       !object.is_a?(Py::Dict) && !object.is_a?(Py::Set) && !object.is_a?(Py::Tuple) &&
+       !object.is_a?(Array) && !object.is_a?(String) && !object.is_a?(Integer) && !object.is_a?(Float) &&
+       !object.is_a?(PyHostBridge::HostModule)
+      if object.respond_to?(name)
+        var_name = "@" + name
+        unless object.instance_variable_defined?(var_name)
+          return object.send(name, *args)
+        end
+      end
+    end
     valid = false
     if name.is_a?(String) && name.length > 0
       code = name[0].ord
