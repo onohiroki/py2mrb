@@ -448,11 +448,15 @@ func (c *Compiler) compileCompare(s *scope, e *ast.Compare, dst int) {
 func (c *Compiler) compileIfExp(s *scope, e *ast.IfExp, dst int) {
 	test := s.alloc(1)
 	c.compileExpr(s, e.Test, test)
-	truth := s.alloc(1)
-	c.emitTruthy(s, test, truth)
 	elseLabel := s.asm.newLabel()
 	endLabel := s.asm.newLabel()
-	s.asm.jmpIf(bytecode.OpJMPNOT, truth, elseLabel)
+	if isBoolExpr(e.Test) {
+		s.asm.jmpIf(bytecode.OpJMPNOT, test, elseLabel)
+	} else {
+		truth := s.alloc(1)
+		c.emitTruthy(s, test, truth)
+		s.asm.jmpIf(bytecode.OpJMPNOT, truth, elseLabel)
+	}
 	c.compileExpr(s, e.Body, dst)
 	s.asm.jmp(endLabel)
 	s.asm.bind(elseLabel)
@@ -1511,9 +1515,13 @@ func (c *Compiler) compileCompClause(s *scope, elt, key ast.Expr, gens []*ast.Co
 	for _, filter := range gen.Ifs {
 		test := s.alloc(1)
 		c.compileExpr(s, filter, test)
-		truth := s.alloc(1)
-		c.emitPyCall(s, "truthy", []int{test}, truth)
-		s.asm.jmpIf(bytecode.OpJMPNOT, truth, cont)
+		if isBoolExpr(filter) {
+			s.asm.jmpIf(bytecode.OpJMPNOT, test, cont)
+		} else {
+			truth := s.alloc(1)
+			c.emitPyCall(s, "truthy", []int{test}, truth)
+			s.asm.jmpIf(bytecode.OpJMPNOT, truth, cont)
+		}
 	}
 	c.compileCompClause(s, elt, key, gens, index+1, result, kind)
 	s.asm.bind(cont)

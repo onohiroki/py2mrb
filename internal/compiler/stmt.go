@@ -134,14 +134,35 @@ func (c *Compiler) compileStmt(s *scope, stmt ast.Stmt) {
 	}
 }
 
-func (c *Compiler) compileIf(s *scope, e *ast.If) {
+func isBoolExpr(expr ast.Expr) bool {
+	switch e := expr.(type) {
+	case *ast.Compare:
+		return true
+	case *ast.UnaryOp:
+		return e.Op == ast.Not
+	case *ast.Constant:
+		_, ok := e.Value.(bool)
+		return ok
+	}
+	return false
+}
+
+func (c *Compiler) compileCondJump(s *scope, expr ast.Expr, falseLabel label) {
 	test := s.alloc(1)
-	c.compileExpr(s, e.Test, test)
+	c.compileExpr(s, expr, test)
+	if isBoolExpr(expr) {
+		s.asm.jmpIf(bytecode.OpJMPNOT, test, falseLabel)
+		return
+	}
 	truth := s.alloc(1)
 	c.emitTruthy(s, test, truth)
+	s.asm.jmpIf(bytecode.OpJMPNOT, truth, falseLabel)
+}
+
+func (c *Compiler) compileIf(s *scope, e *ast.If) {
 	elseLabel := s.asm.newLabel()
 	endLabel := s.asm.newLabel()
-	s.asm.jmpIf(bytecode.OpJMPNOT, truth, elseLabel)
+	c.compileCondJump(s, e.Test, elseLabel)
 	s.condDepth++
 	for _, stmt := range e.Body {
 		c.compileStmt(s, stmt)
@@ -162,11 +183,7 @@ func (c *Compiler) compileWhile(s *scope, e *ast.While) {
 	loopEnd := s.asm.newLabel()
 	after := s.asm.newLabel()
 	s.asm.bind(start)
-	test := s.alloc(1)
-	c.compileExpr(s, e.Test, test)
-	truth := s.alloc(1)
-	c.emitTruthy(s, test, truth)
-	s.asm.jmpIf(bytecode.OpJMPNOT, truth, loopEnd)
+	c.compileCondJump(s, e.Test, loopEnd)
 	breakTarget := after
 	if len(e.OrElse) == 0 {
 		breakTarget = loopEnd
