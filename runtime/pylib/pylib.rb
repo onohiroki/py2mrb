@@ -11,6 +11,21 @@
 
 PY2MRB_MATH_DOMAIN_ERROR = Math::DomainError
 
+PY_DUNDER_MAP = {
+  "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
+  "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
+  "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
+  "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
+  "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
+  "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
+  "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
+  "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
+  "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
+  "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
+  "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
+  "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
+}
+
 class PyTextIOWrapper
   def initialize(io, name="<io>")
     @io = io
@@ -96,20 +111,7 @@ module Py
       search = start.nil? ? ancestors : ancestors[(start + 1)..-1]
       search ||= []
       orig_name = name
-      mapped = {
-        "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
-        "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
-        "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
-        "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
-        "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
-        "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
-        "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
-        "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
-        "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
-        "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-        "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
-        "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
-      }[name]
+      mapped = PY_DUNDER_MAP[name]
       name = mapped unless mapped.nil?
       sym = name.to_sym
       prop_name = "__py_property_" + orig_name
@@ -6504,20 +6506,7 @@ module Py
     if name == "throw" && object.respond_to?("py_throw_method")
       return object.method(:py_throw_method)
     end
-    mapped = {
-      "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
-      "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
-      "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
-      "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
-      "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
-      "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
-      "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
-      "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
-      "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
-      "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
-      "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
-    }[name]
+    mapped = PY_DUNDER_MAP[name]
     mapped_special = !mapped.nil?
     name = mapped unless mapped.nil?
     if custom_method?(object, name)
@@ -7192,20 +7181,7 @@ module Py
         end
       end
     end
-    mapped = {
-      "__contains__" => "include?", "__len__" => "length", "__str__" => "to_s",
-      "__repr__" => "inspect", "__next__" => "next", "__call__" => "call",
-      "__init__" => "initialize", "__iter__" => "each", "__enter__" => "__enter__",
-      "__exit__" => "__exit__", "__eq__" => "==", "__ne__" => "!=",
-      "__lt__" => "<", "__le__" => "<=", "__gt__" => ">", "__ge__" => ">=",
-      "__add__" => "+", "__sub__" => "-", "__mul__" => "*",
-      "__truediv__" => "/", "__floordiv__" => "div", "__mod__" => "%",
-      "__pow__" => "**", "__and__" => "&", "__or__" => "|", "__xor__" => "^",
-      "__lshift__" => "<<", "__rshift__" => ">>", "__neg__" => "-@",
-      "__pos__" => "+@", "__invert__" => "~", "__abs__" => "abs",
-      "__float__" => "to_f", "__int__" => "to_i", "__index__" => "__index__",
-      "__hash__" => "hash", "__getitem__" => "[]", "__setitem__" => "[]="
-    }[name]
+    mapped = PY_DUNDER_MAP[name]
     name = mapped unless mapped.nil?
     if object.is_a?(Module) && constant_name?(name) && object.const_defined?(name)
       return call(object.const_get(name), args)
